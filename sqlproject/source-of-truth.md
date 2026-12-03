@@ -190,7 +190,9 @@ One `deployments/<name>.publish.xml` per environment. What goes in:
 ```
 
 - `TargetDatabaseName` and a credential-free `TargetConnectionString` (the
-  server; CI signs in with Entra ID).
+  server; CI signs in with Entra ID or a SQL login from the workflow's
+  inputs). Add `TrustServerCertificate=True` to it only for a server with a
+  self-signed certificate.
 - `IncludeTransactionalScripts=True` makes a publish all-or-nothing where
   SQL Server allows.
 - `ScriptDatabaseOptions=False` when infrastructure code owns the database's
@@ -245,6 +247,7 @@ newer `Microsoft.Build.Sql` exists.
 - Publish to a local container (`mcr.microsoft.com/mssql/server:2022-latest`,
   or `azure-sql-edge` on Apple silicon), with
   `/p:AllowIncompatiblePlatform=True` for an Azure SQL project.
-- Or run the workflow's own scripts with `SQL_AUTH=sql`, `SQL_USER` and
-  `SQL_PASSWORD` against the container (see the
+- Or run the workflow's own scripts with `SQL_USER` and `SQL_PASSWORD`
+  against the container, with `TrustServerCertificate=True` in the
+  profile's connection string (see the
   [README](README.md#composite-actions)).

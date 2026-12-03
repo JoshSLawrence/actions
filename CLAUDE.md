@@ -103,7 +103,14 @@ catalog, layout and principles.
     report differs from the reviewed one, or if the database's existence
     differs from the plan's (a `Script` run: a report can't tell an empty
     database from a missing one). SqlPackage always gets the access
-    token in a mode-600 response file, never on a command line.
+    token, or the SQL login's password, in a mode-600 response file, never
+    on a command line.
+  - Sign-in is Entra ID via OIDC, or SQL authentication when `sql-user` or
+    the `sql-password` secret is set (`apply-sql-user` /
+    `apply-sql-password` override them for the apply, as a pair). Whether
+    the server's certificate is validated is the profile's
+    (`TrustServerCertificate` in its connection string): the workflow
+    never trusts one itself.
 - **Workflow inputs stay in sync:**
   - An input means the same thing in every workflow of a family that has
     it (the Data Factory and Synapse workflows, and the two OpenTofu

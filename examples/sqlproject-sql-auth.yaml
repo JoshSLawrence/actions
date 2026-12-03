@@ -1,0 +1,83 @@
+# One SQL project (database/core) deployed to two SQL Servers that can't use
+# Entra ID -- dev on a VM with a self-signed certificate, prod with a
+# certificate the runners trust -- signing in with SQL logins. Each plan
+# shows what SqlPackage would change in its database; nothing is published
+# that was not reviewed.
+#
+# A reusable workflow can't read environment secrets, so each environment's
+# passwords are repository secrets with their own names, and each
+# environment is its own call (deployments picks its profile). See
+# sqlproject/README.md#sql-authentication for the trade-off: prefer Entra ID
+# (examples/sqlproject.yaml) wherever the server supports it.
+#
+# Setup:
+# - database/core is the project's folder: core.sqlproj, its objects, and a
+#   mise.toml: 'mise use dotnet@10.0.401 dotnet:microsoft.sqlpackage@170.5.96
+#   yq@4.53.6' in database/core/ (no azure-cli: no Azure sign-in).
+# - database/core/deployments/dev.publish.xml and prod.publish.xml: publish
+#   profiles with the MSBuild namespace on <Project>, a TargetDatabaseName
+#   and a TargetConnectionString with only the server (never credentials).
+#   dev's server has a self-signed certificate, so its profile trusts it:
+#     <TargetConnectionString>Data Source=sqlvm-dev.contoso.internal;Encrypt=True;TrustServerCertificate=True</TargetConnectionString>
+#   prod's is validated:
+#     <TargetConnectionString>Data Source=sql-prod.contoso.internal;Encrypt=True</TargetConnectionString>
+# - Two logins per server: one for plans that can't change anything, and one
+#   that deploys (e.g. db_owner of the database).
+# - Repository variables DEV_SQL_PLAN_USER, DEV_SQL_DEPLOY_USER,
+#   PROD_SQL_PLAN_USER and PROD_SQL_DEPLOY_USER, and repository secrets
+#   DEV_SQL_PLAN_PASSWORD, DEV_SQL_DEPLOY_PASSWORD, PROD_SQL_PLAN_PASSWORD
+#   and PROD_SQL_DEPLOY_PASSWORD (no double quotes or line breaks).
+# - Environments `dev` and `prod`, with required reviewers if your plan
+#   allows.
+# - Self-hosted runners that reach the servers, in a runner group.
+
+name: Database
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - database/core/**
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dev:
+    uses: JoshSLawrence/actions/.github/workflows/sqlproject.yaml@v0.12.0
+    permissions:
+      actions: read
+      contents: read
+      # Requested by the workflow's plan and apply jobs for Entra ID; never
+      # used with SQL logins, but a caller has to grant it
+      id-token: write
+      pull-requests: write
+    with:
+      working-directory: database/core
+      deployments: deployments/dev.publish.xml
+      apply-environment: dev
+      sql-user: ${{ vars.DEV_SQL_PLAN_USER }}
+      apply-sql-user: ${{ vars.DEV_SQL_DEPLOY_USER }}
+      runs-on: '{"group": "private-network"}'
+    secrets:
+      sql-password: ${{ secrets.DEV_SQL_PLAN_PASSWORD }}
+      apply-sql-password: ${{ secrets.DEV_SQL_DEPLOY_PASSWORD }}
+
+  prod:
+    uses: JoshSLawrence/actions/.github/workflows/sqlproject.yaml@v0.12.0
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      working-directory: database/core
+      deployments: deployments/prod.publish.xml
+      apply-environment: prod
+      sql-user: ${{ vars.PROD_SQL_PLAN_USER }}
+      apply-sql-user: ${{ vars.PROD_SQL_DEPLOY_USER }}
+      runs-on: '{"group": "private-network"}'
+    secrets:
+      sql-password: ${{ secrets.PROD_SQL_PLAN_PASSWORD }}
+      apply-sql-password: ${{ secrets.PROD_SQL_DEPLOY_PASSWORD }}

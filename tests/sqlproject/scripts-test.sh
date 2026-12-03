@@ -11,7 +11,8 @@
 # plan's own arguments), and two shared pieces the area depends on: the PR
 # comment's blocked-reason and the stale-plan check's sibling profiles. The
 # real SqlPackage is covered by engine-test.sh. Run by pre-commit and CI.
-# Needs git, jq, yq, zip and unzip.
+# Needs git, jq, yq (the repository's pinned one, when mise is installed),
+# zip and unzip.
 #
 
 set -euo pipefail
@@ -35,6 +36,13 @@ unset GITHUB_ACTIONS
 
 require_tool git
 require_tool jq
+# yq runs for real (the mise stub below hands it on). A mise shim picks its
+# version by the current directory, and the cases run in temp directories
+# outside the repository, where nothing pins yq: resolve the repository's
+# pinned yq now, from its root, and put it first on PATH
+if command_exists mise && yq_path="$(cd "$REPO_ROOT" && mise which yq 2> /dev/null)"; then
+  PATH="$(dirname "$yq_path"):$PATH"
+fi
 require_tool yq
 require_tool zip
 require_tool unzip
@@ -88,6 +96,10 @@ printf '%s\n' "$@" >> "$STUB_LOG/argv.log"
 n=$(($(find "$STUB_LOG/calls" -name '*.rsp' | wc -l) + 1))
 cp "$rsp" "$STUB_LOG/calls/$n.rsp"
 (stat -c %a "$rsp" 2> /dev/null || stat -f %Lp "$rsp") > "$STUB_LOG/calls/$n.mode"
+# Whether the password reached SqlPackage's environment (it must not)
+if [ -n "${SQL_PASSWORD+set}" ]; then
+  echo "SQL_PASSWORD" >> "$STUB_LOG/env.log"
+fi
 action="" out=""
 while IFS= read -r line; do
   line="${line#\"}"
@@ -288,6 +300,7 @@ reset_stub_log() {
   : > "$STUB_LOG/argv.log"
   : > "$STUB_LOG/actions.log"
   : > "$STUB_LOG/az.log"
+  : > "$STUB_LOG/env.log"
   rm -rf "${WORK:?}/runner"
   mkdir -p "$WORK/runner"
 }
@@ -812,19 +825,76 @@ expect "secrets: the first line is the action, quoted" '"/Action:DeployReport"' 
 plan STUB_FAIL=Script STUB_ECHO_SECRET=1
 expect "secrets: a failing run leaves no response file either" "0" "$(find "$WORK/runner" -name 'sqlpackage.*' | wc -l | tr -d ' ')"
 expect "secrets: ... nor the token in its summary" "0" "$(grep -c 'FAKE.TOKEN.VALUE' "$PLAN/summary.md" || true)"
-# SQL authentication, for local runs against a container
-plan SQL_AUTH=sql SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1
-expect "secrets: SQL authentication succeeds" "0" "$status"
+# SQL authentication: chosen by SQL_USER and SQL_PASSWORD being set (the
+# sql-user input and sql-password secret), no SQL_AUTH needed
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1 MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq"
+expect "secrets: SQL authentication succeeds, without azure-cli" "0" "$status"
+expect "secrets: ... and says it is SQL authentication" "1" "$(grep -c 'SQL_AUTH.* = sql$' "$WORK/log")"
 expect "secrets: the password is in the response file" "1" "$(grep -c '^"/TargetPassword:Sup3rSecret"$' "$STUB_LOG/calls/1.rsp")"
 expect "secrets: ... and the user" "1" "$(grep -c '^"/TargetUser:sa"$' "$STUB_LOG/calls/1.rsp")"
+expect "secrets: ... and no token" "0" "$(grep -c 'AccessToken' "$STUB_LOG/calls/1.rsp" || true)"
+expect "secrets: certificate trust is left to the profile" "0" "$(cat "$STUB_LOG"/calls/*.rsp | grep -c 'TrustServerCertificate' || true)"
 expect_not_log "secrets: the password isn't in the log" "Sup3rSecret"
-plan SQL_AUTH=sql SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1 GITHUB_ACTIONS=true
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1 GITHUB_ACTIONS=true
 expect "secrets: under Actions the password is only in its mask command" "::add-mask::Sup3rSecret" "$(grep -F 'Sup3rSecret' "$WORK/log" | sort -u)"
-plan SQL_AUTH=sql SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1
 expect "secrets: the password isn't on a command line" "0" "$(grep -c 'Sup3rSecret' "$STUB_LOG/argv.log" || true)"
 expect "secrets: the password isn't in the plan" "0" "$(grep -rl 'Sup3rSecret' "$PLAN" | wc -l | tr -d ' ')"
 expect "secrets: no token is fetched" "" "$(cat "$STUB_LOG/az.log")"
-expect_refused "secrets: SQL authentication needs a password" "set SQL_USER and SQL_PASSWORD" plan.sh WORKING_DIR=proj DACPAC_DIR="$WORK/dacpac-scripts" PROFILE=deployments/dev.publish.xml PLAN_DIR="$PLAN" WORK_DIR="$WORK/plan-work" SQL_AUTH=sql
+expect "secrets: SqlPackage ran (two reports and a script)" "3" "$(wc -l < "$STUB_LOG/actions.log" | tr -d ' ')"
+expect "secrets: the password isn't in SqlPackage's environment" "" "$(cat "$STUB_LOG/env.log")"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_FAIL=DeployReport
+expect_log "secrets: a failure names the SQL login" "the SQL login sa must be a user of sqldb-dev"
+expect_log "secrets: ... and the certificate setting" "TrustServerCertificate=True in the profile's connection string"
+plan SQL_AUTH=sql SQL_USER=sa SQL_PASSWORD=Sup3rSecret
+expect "secrets: SQL_AUTH=sql still works" "0" "$(grep -c 'AccessToken' "$STUB_LOG/calls/1.rsp" || true)"
+plan SQL_USER=sa
+expect "secrets: a user without a password is refused" "1" "$status"
+expect_log "secrets: ... saying which is missing" "and the password is empty"
+expect "secrets: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+expect_file_has "secrets: ... and the summary says why" "$PLAN/summary.md" "and the password is empty"
+plan SQL_PASSWORD=Sup3rSecret
+expect "secrets: a password without a user is refused" "1" "$status"
+expect_log "secrets: ... saying which is missing" "and the user is empty"
+expect_not_log "secrets: ... without the password" "Sup3rSecret"
+plan SQL_USER=sa 'SQL_PASSWORD=Sup3r"Secret'
+expect "secrets: a password with a double quote is refused" "1" "$status"
+expect_log "secrets: ... saying why" "The SQL password has a double quote or a line break"
+expect_not_log "secrets: ... without the password" 'Sup3r"Secret'
+expect "secrets: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+plan 'SQL_USER=s"a' SQL_PASSWORD=Sup3rSecret
+expect_log "secrets: a user with a double quote is refused" "The SQL user has a double quote or a line break"
+plan SQL_AUTH=certificate
+expect_log "secrets: an unknown SQL_AUTH is refused" "SQL_AUTH 'certificate' isn't valid"
+plan SQL_AUTH=sql
+expect_log "secrets: SQL_AUTH=sql needs both" "and the user is empty"
+# The apply's login is checked by the plan, before anyone approves the apply
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=user
+expect "secrets: an apply user without its password fails the plan" "1" "$status"
+expect_log "secrets: ... saying so" "apply-sql-user is set, but the apply-sql-password secret isn't"
+expect "secrets: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=password
+expect "secrets: an apply password without its user fails the plan" "1" "$status"
+expect_log "secrets: ... saying so" "The apply-sql-password secret is set, but apply-sql-user isn't"
+plan SQL_AUTH=sql APPLY_SQL_LOGIN=both
+expect "secrets: an apply login without the plan's fails the plan" "1" "$status"
+expect_log "secrets: ... saying the plan needs one too" "but sql-user and sql-password aren't"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=both
+expect "secrets: both logins complete: the plan succeeds" "0" "$status"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=maybe
+expect "secrets: an unknown APPLY_SQL_LOGIN is refused" "1" "$status"
+expect_log "secrets: ... saying so" "APPLY_SQL_LOGIN 'maybe' isn't valid"
+plan TARGET_DACPAC=ci/baseline.dacpac MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq" APPLY_SQL_LOGIN=user
+expect "secrets: offline ignores the apply's login" "0" "$status"
+plan TARGET_DACPAC=ci/baseline.dacpac MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq" SQL_USER=sa
+expect "secrets: offline ignores the SQL login" "0" "$status"
+expect "secrets: ... and passes no credentials" "0" "$(cat "$STUB_LOG"/calls/*.rsp | grep -c 'TargetUser\|TargetPassword\|AccessToken' || true)"
+# A self-signed certificate is trusted by the profile, not the workflow
+write_profile proj/deployments/selfsigned.publish.xml "sqlvm.contoso.internal;TrustServerCertificate=True" db
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret PROFILE=deployments/selfsigned.publish.xml
+expect "secrets: a profile may trust the server's certificate" "0" "$status"
+expect_file_has "secrets: ... and the plan keeps it" "$PLAN/deploy/profile.publish.xml" "TrustServerCertificate=True"
+rm proj/deployments/selfsigned.publish.xml
 
 # --- apply.sh ---------------------------------------------------------------------------------------------
 
@@ -885,6 +955,23 @@ plan TARGET_DACPAC=ci/baseline.dacpac
 apply PLAN_SHA256="$(output plan-sha256)"
 expect "apply: an offline plan is refused" "1" "$status"
 expect_log "apply: ... with the reason" "was made against a dacpac"
+# SQL authentication: the apply's login, checked before anything runs
+plan
+SHA="$(output plan-sha256)"
+apply SQL_USER=deployer SQL_PASSWORD=Dep10yS3cret STUB_ECHO_SECRET=1 MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq"
+expect "apply: SQL authentication publishes, without azure-cli" "0" "$status"
+expect "apply: ... signing every call in as the login" "3" "$(grep -l '^"/TargetUser:deployer"$' "$STUB_LOG"/calls/*.rsp | wc -l | tr -d ' ')"
+expect "apply: ... with no token" "" "$(cat "$STUB_LOG/az.log")"
+expect_not_log "apply: ... and the password isn't in the log" "Dep10yS3cret"
+expect "apply: ... nor in SqlPackage's environment" "" "$(cat "$STUB_LOG/env.log")"
+apply SQL_USER=deployer
+expect "apply: a login without a password is refused" "1" "$status"
+expect_log "apply: ... saying which is missing" "and the password is empty"
+expect "apply: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+expect_not_log "apply: ... with the login's own error, not SqlPackage's" "couldn't report"
+apply SQL_USER=deployer SQL_PASSWORD=Dep10yS3cret STUB_FAIL=DeployReport
+expect_log "apply: an unreachable database names the SQL login" "the SQL login deployer must be a user of sqldb-dev"
+
 plan STUB_SCRIPT=script-create-database.sql CREATE_DATABASE=true
 apply PLAN_SHA256="$(output plan-sha256)" STUB_SCRIPT=script-create-database.sql
 expect "apply: a plan that creates the database applies" "0" "$status"

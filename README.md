@@ -15,7 +15,7 @@ A library of reusable GitHub Actions workflows and composite actions.
 | [OpenTofu drift](opentofu/README.md#drift-detection) | Reusable workflow | Plans one deployment on a schedule, never applying, and reports drift as a GitHub issue per deployment (updated in place, marked resolved when it's gone) |
 | [Data Factory](datafactory/README.md) | Reusable workflows + composite actions | Validate and export a factory's Git folder to an ARM template on every PR (no Publish, no `adf_publish`), what-if plans per environment, approval-gated deploys with trigger handling; network and compute (runtimes, endpoints) left to IaC; PR comments |
 | [Synapse](synapse/README.md) | Reusable workflows + composite actions | The same for a Synapse workspace's artifacts (no `workspace_publish`), deployed with GitHub OIDC; network and compute (pools, runtimes, endpoints) left to IaC; PR comments |
-| [SQL project](sqlproject/README.md) | Reusable workflows + composite actions | Build an SDK-style SQL project's dacpac once, DeployReport plans per database with the change list and script in PR comments, additive or source-of-truth deploys, possible data loss blocked by default, approval-gated SqlPackage publish; Entra ID via OIDC |
+| [SQL project](sqlproject/README.md) | Reusable workflows + composite actions | Build an SDK-style SQL project's dacpac once, DeployReport plans per database with the change list and script in PR comments, additive or source-of-truth deploys, possible data loss blocked by default, approval-gated SqlPackage publish; Entra ID via OIDC, or SQL logins |
 
 <!-- markdownlint-enable MD013 -->
 

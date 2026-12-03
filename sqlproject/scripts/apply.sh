@@ -16,9 +16,12 @@
 #                 Actions)
 #   WORK_DIR    - scratch directory, deleted at the end (default:
 #                 $RUNNER_TEMP/sqlproject-apply-work)
-#   SQL_AUTH    - entra (default): a token from az, so azure/login first;
-#                 sql: SQL_USER and SQL_PASSWORD, for local runs against a
-#                 container. The workflows never set it.
+#   SQL_USER, SQL_PASSWORD
+#               - SQL authentication (the apply's sql-user input and
+#                 sql-password secret): both, or neither for Entra ID (a
+#                 token from az, so azure/login first). Certificate
+#                 validation is the plan's profile's.
+#   SQL_AUTH    - entra or sql, to override the choice above
 #
 
 set -euo pipefail
@@ -39,8 +42,11 @@ require_tool jq
 TMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 PLAN_DIR="${PLAN_DIR:-$TMP_ROOT/sqlproject-plan}"
 WORK_DIR="${WORK_DIR:-$TMP_ROOT/sqlproject-apply-work}"
-SQL_AUTH="${SQL_AUTH:-entra}"
-log_config WORKING_DIR PLAN_DIR PLAN_SHA256 SQL_AUTH
+SQL_AUTH="$(sql_auth_mode)"
+# The password reaches SqlPackage only through its response file (sql_run,
+# in this shell), so keep it out of every child process's environment
+export -n SQL_PASSWORD
+log_config WORKING_DIR PLAN_DIR PLAN_SHA256 SQL_AUTH SQL_USER
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
@@ -50,6 +56,12 @@ cleanup() {
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
+
+auth_problems="$(sql_auth_problems)"
+if [ -n "$auth_problems" ]; then
+  while IFS= read -r line; do log_error "$line"; done <<< "$auth_problems"
+  exit 1
+fi
 
 sql_verify_plan "$PLAN_DIR" || exit 1
 PLAN_DIR="$(cd "$PLAN_DIR" && pwd)"
@@ -80,7 +92,7 @@ cd_working_dir
 require_mise_tool dotnet
 require_mise_tool dotnet:microsoft.sqlpackage
 require_mise_tool yq
-if [ "$SQL_AUTH" != sql ]; then
+if [ "$SQL_AUTH" = entra ]; then
   require_mise_tool azure-cli
 fi
 
@@ -91,7 +103,7 @@ mapfile -t common_args < <(sql_common_args "$PLAN_DIR")
 log_step "Check the database is as planned"
 SQL_ONLINE=true
 sql_run DeployReport "$WORK_DIR/live.log" "${common_args[@]}" "/OutputPath:${WORK_DIR}/live-report.xml" || {
-  log_error "SqlPackage couldn't report on ${database}. The runner must reach ${server} (a private endpoint needs a runner in the network), and the identity must be a user of ${database} (e.g. the server's Entra admin)."
+  log_error "SqlPackage couldn't report on ${database}. The runner must reach ${server} (a private endpoint needs a runner in the network), and $(sql_identity) must be a user of ${database} that can deploy, over a connection whose certificate validates (or TrustServerCertificate=True in the profile's connection string)."
   exit 1
 }
 live_json="$(sql_report_json "$WORK_DIR/live-report.xml")" || exit 1
@@ -109,7 +121,7 @@ log_success "The database still yields the planned report"
 # same creates as an empty one), so ask the script: Publish creates the
 # database only if the reviewed plan said it would
 sql_run Script "$WORK_DIR/live-script.log" "${common_args[@]}" "/OutputPath:${WORK_DIR}/live-script.sql" || {
-  log_error "SqlPackage couldn't script the publish to ${database}. The runner must reach ${server}, and the identity must be able to deploy there."
+  log_error "SqlPackage couldn't script the publish to ${database}. The runner must reach ${server}, and $(sql_identity) must be able to deploy there."
   exit 1
 }
 creates_now=false
@@ -135,7 +147,7 @@ fi
 log_step "Publish"
 if ! sql_run Publish "$WORK_DIR/publish.log" "${common_args[@]}"; then
   if [ "$creates_now" = true ]; then
-    log_error "Publish failed. Creating a database needs the identity to be allowed to (on Azure SQL, the server's Entra admin or a member of dbmanager in master). Check whether ${database} was created, fix the error above, and re-run the workflow to plan again."
+    log_error "Publish failed. Creating a database needs $(sql_identity) to be allowed to (on Azure SQL, the server's admin or a member of dbmanager in master; on SQL Server, CREATE ANY DATABASE). Check whether ${database} was created, fix the error above, and re-run the workflow to plan again."
     exit 1
   fi
   log_error "Publish failed; some changes may be live (SqlPackage deploys in steps; IncludeTransactionalScripts in the profile makes it all-or-nothing where possible). Fix the error above and push to plan again, or roll back by running the workflow on the target branch."
