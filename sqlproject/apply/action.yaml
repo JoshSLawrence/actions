@@ -8,9 +8,10 @@ description: >-
   created or dropped since (Publish creates it only when the plan said so,
   with create-database); then runs SqlPackage Publish with the plan's own
   dacpac, profile and options. Download the plan artifact into plan-dir,
-  sign in with azure/login, and run shared/setup (dotnet,
-  dotnet:microsoft.sqlpackage, yq and azure-cli pinned) first. Gate the job
-  with an environment that requires reviewers.
+  sign in with azure/login (not needed with SQL authentication: sql-user
+  and sql-password), and run shared/setup (dotnet,
+  dotnet:microsoft.sqlpackage, yq, and azure-cli for Entra ID, pinned)
+  first. Gate the job with an environment that requires reviewers.
 
 inputs:
   working-directory:
@@ -41,6 +42,14 @@ inputs:
       change to any of them on the target branch since the plan makes it
       stale; an entry starting with ! excludes what it matches. Default: the
       working directory.
+    required: false
+    default: ""
+  sql-user:
+    description: "SQL authentication: the login (with sql-password). Empty: Entra ID, with a token from az."
+    required: false
+    default: ""
+  sql-password:
+    description: SQL authentication -- the login's password (pass a secret).
     required: false
     default: ""
   github-token:
@@ -78,3 +87,5 @@ runs:
         PLAN_DIR: ${{ inputs.plan-dir || format('{0}/sqlproject-plan', runner.temp) }}
         PLAN_SHA256: ${{ inputs.plan-sha256 }}
         WORK_DIR: ${{ runner.temp }}/sqlproject-apply-work
+        SQL_USER: ${{ inputs.sql-user }}
+        SQL_PASSWORD: ${{ inputs.sql-password }}

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
 # Runs the SQL project scripts (build, plan, apply) against a real SQL Server
-# in a throwaway container, with SQL authentication (SQL_AUTH=sql): the
-# parts the offline tests (scripts-test.sh) can't cover -- SqlPackage's
-# reports, scripts and publishes, deploy modes, refactorlog renames, data
-# loss, deployment scripts, and the apply's refusals. Entra authentication,
+# in a throwaway container, with SQL authentication (SQL_USER and
+# SQL_PASSWORD, as the sql-user input and sql-password secret set them; the
+# profile trusts the container's self-signed certificate): the parts the
+# offline tests (scripts-test.sh) can't cover -- SqlPackage's reports,
+# scripts and publishes, deploy modes, refactorlog renames, data loss,
+# deployment scripts, and the apply's refusals. Entra authentication,
 # private endpoints and OIDC need Azure and are not covered.
 #
 # CI only (the "SQL project engine" job); locally it needs docker, mise (with
@@ -79,7 +81,7 @@ SQL_PASSWORD="Aa1!$(openssl rand -hex 12)"
   echo "MSSQL_SA_PASSWORD=${SQL_PASSWORD}"
 } >> "$WORK/engine.env"
 mask_value "$SQL_PASSWORD"
-export SQL_AUTH=sql SQL_USER=sa SQL_PASSWORD
+export SQL_USER=sa SQL_PASSWORD
 export SQLCMDPASSWORD="$SQL_PASSWORD"
 mkdir -p "$WORK/runner"
 export RUNNER_TEMP="$WORK/runner"
@@ -195,12 +197,15 @@ ALWAYS_DACPAC="$WORK/dacpac-always"
 # --- The database starts as the baseline --------------------------------------------------
 # Widget(Id, Title) with a row, and Extra: the project renames Title to Name
 # through its refactorlog and adds Status and a view
+# (No profile here, so the container's self-signed certificate is trusted on
+# the command line; the plans below trust it through ci/engine.publish.xml.)
 log_step "Publish the baseline"
 if ! (
   cd "$REPO_ROOT/$FIXTURE"
   scope_mise_to_module
   sql_run Publish "$WORK/baseline.log" "/SourceFile:${REPO_ROOT}/${FIXTURE}/ci/baseline.dacpac" \
-    "/TargetServerName:localhost,${SQL_ENGINE_PORT}" "/TargetDatabaseName:fixture" "/p:AllowIncompatiblePlatform=True"
+    "/TargetServerName:localhost,${SQL_ENGINE_PORT}" "/TargetDatabaseName:fixture" "/p:AllowIncompatiblePlatform=True" \
+    "/TargetTrustServerCertificate:True"
 ) > "$WORK/log" 2>&1; then
   cat "$WORK/log" >&2
   log_error "Couldn't publish the baseline dacpac to the container."

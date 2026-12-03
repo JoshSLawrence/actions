@@ -21,8 +21,13 @@
 #
 # Tools: every job that runs one installs exactly what the project folder's
 # own mise.toml pins (dotnet to build; dotnet:microsoft.sqlpackage and yq to
-# plan and publish; azure-cli, with uv, for the Entra token) -- nothing from
-# the repository root.
+# plan and publish; azure-cli, with uv, for the Entra token, not needed with
+# SQL authentication) -- nothing from the repository root.
+#
+# Sign-in: Entra ID via OIDC, or SQL authentication when sql-user or the
+# sql-password secret is set (apply-sql-user and apply-sql-password give the
+# apply its own login). One login serves every deployment of a call: for a
+# login per deployment, make a call per deployment (deployments).
 #
 # Job layout (deliberate):
 # - build: builds the dacpac once. No cloud credentials, so it's safe for PRs
@@ -220,6 +225,32 @@ on:
         description: "Azure subscription ID (default: the AZURE_SUBSCRIPTION_ID variable; azure/login needs one, the token itself doesn't)."
         type: string
         default: ""
+      # --- SQL authentication (instead of Entra ID) ---------------------------
+      sql-user:
+        description: >-
+          SQL login of the plan job, and of the apply job unless apply-sql-user
+          or apply-sql-password is set. With the sql-password secret, it
+          replaces the Azure sign-in (Entra ID via OIDC) for every deployment
+          of the call.
+        type: string
+        default: ""
+      apply-sql-user:
+        description: >-
+          Separate (write) SQL login for the apply job, with the
+          apply-sql-password secret. When either is set, the apply needs both
+          and uses them instead of sql-user.
+        type: string
+        default: ""
+
+    secrets:
+      sql-password:
+        description: >-
+          Password of sql-user. Setting it or sql-user switches the call to SQL
+          authentication.
+        required: false
+      apply-sql-password:
+        description: Password of apply-sql-user.
+        required: false
 
     outputs:
       deployments:
@@ -377,6 +408,11 @@ jobs:
       apply-azure-client-id: ${{ inputs.apply-azure-client-id }}
       azure-tenant-id: ${{ inputs.azure-tenant-id }}
       azure-subscription-id: ${{ inputs.azure-subscription-id }}
+      sql-user: ${{ inputs.sql-user }}
+      apply-sql-user: ${{ inputs.apply-sql-user }}
+    secrets:
+      sql-password: ${{ secrets.sql-password }}
+      apply-sql-password: ${{ secrets.apply-sql-password }}
 
   # The check for this project, covering every deployment
   result:

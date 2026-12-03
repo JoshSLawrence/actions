@@ -25,6 +25,8 @@ that means for renames, data and deployment scripts, is in
 - [Deploy modes](#deploy-modes)
 - [Deployment scripts](#deployment-scripts)
 - [Data loss](#data-loss)
+- [Missing databases](#missing-databases)
+- [SQL authentication](#sql-authentication)
 - [Composite actions](#composite-actions)
 - [Security notes](#security-notes)
 - [Limitations](#limitations)
@@ -71,7 +73,9 @@ from the PR (before merge, under a required check), so the default branch
 only holds what was applied. To apply after merge instead, set
 `apply-from-pr: false` and add a `push` trigger for the default branch
 (below). A complete caller, with the setup it needs, is in
-[`examples/sqlproject.yaml`](../examples/sqlproject.yaml).
+[`examples/sqlproject.yaml`](../examples/sqlproject.yaml); one signing in
+with SQL logins is in
+[`examples/sqlproject-sql-auth.yaml`](../examples/sqlproject-sql-auth.yaml).
 
 ## Concepts
 
@@ -157,12 +161,15 @@ One publish runs at a time per database, from whichever workflow or PR.
 
    `dotnet` builds, SqlPackage (installed by mise as a dotnet tool) plans
    and publishes, `yq` reads profiles and reports, `azure-cli` (installed
-   with `uv`) gets the Entra token. With `target-dacpac` no `azure-cli` is
-   used.
-2. **The database identity.** Azure SQL signs the workflow in with an Entra
-   token, so the identity of `AZURE_CLIENT_ID` must be a user of each
+   with `uv`) gets the Entra token. With `target-dacpac` or
+   [SQL authentication](#sql-authentication) no `azure-cli` is used.
+2. **The database identity.** By default the workflow signs in with an
+   Entra token, so the identity of `AZURE_CLIENT_ID` must be a user of each
    database, able to deploy: e.g. the server's Entra administrator. For an
    application, Azure SQL's administrator ID is its client (application) ID.
+   For a server that can't use Entra ID (SQL Server on a VM or on premises),
+   sign in with a SQL login instead: see
+   [SQL authentication](#sql-authentication).
 3. **Databases are created by your infrastructure code**, before the
    workflow plans them: a plan against a missing database fails, telling you
    so. Or turn on `create-database` to let the publish create them
@@ -173,15 +180,16 @@ One publish runs at a time per database, from whichever workflow or PR.
 5. **Environments** with required reviewers, one per deployment with
    `apply-environment: "core-{deployment}"` (or one shared). The apply warns
    when its environment has no required reviewers.
-6. **Azure OIDC.** No secrets are needed: set the variables
+6. **Azure OIDC** (unless SQL authentication). No secrets are needed: set
+   the variables
    `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`
    (environment-scoped ones win in that environment's jobs), and add a
    federated credential for each subject the jobs present, as for
    [Data Factory](../datafactory/README.md#setup). `azure/login` needs a
    subscription ID; the token for the database does not.
 7. **Branch protection:** require `<caller job> / Result`.
-8. **Dependabot** runs get no OIDC token, so their plans are skipped and
-   their `Result` reports that.
+8. **Dependabot** runs get no OIDC token or secrets, so their plans are
+   skipped and their `Result` reports that.
 
 ## Reference
 
@@ -223,6 +231,13 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 | `apply-azure-client-id` | `azure-client-id` | Separate (write) identity for apply |
 | `azure-tenant-id` | `vars.AZURE_TENANT_ID` | Azure tenant |
 | `azure-subscription-id` | `vars.AZURE_SUBSCRIPTION_ID` | Azure subscription |
+| `sql-user` | none | SQL login of plan and apply, with `sql-password`: [SQL authentication](#sql-authentication) instead of Entra ID |
+| `apply-sql-user` | `sql-user` | Separate (write) SQL login for apply, with `apply-sql-password` |
+
+| Secret | Description |
+| --- | --- |
+| `sql-password` | Password of `sql-user`; setting it or `sql-user` switches the call to SQL authentication |
+| `apply-sql-password` | Password of `apply-sql-user` |
 
 | Workflow | Output | Description |
 | --- | --- | --- |
@@ -231,7 +246,7 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 
 <!-- markdownlint-enable MD013 -->
 
-There are no secrets. The default `keep-object-types` is
+With Entra ID there are no secrets. The default `keep-object-types` is
 `Users;Logins;DatabaseRoles;ApplicationRoles;RoleMembership;ServerRoles;
 ServerRoleMembership;Permissions;Credentials;DatabaseScopedCredentials;
 MasterKeys` (written without the line breaks).
@@ -334,14 +349,75 @@ created by a plan that said so.
   `DatabaseEdition`, `DatabaseServiceObjective` and `DatabaseMaximumSize` on
   Azure SQL, or else the server's defaults.
 - The identity must be allowed to create databases: on Azure SQL, the
-  server's Entra administrator or a member of `dbmanager` in `master`.
-- With a separate apply identity (`apply-azure-client-id`), the plan
+  server's administrator or a member of `dbmanager` in `master`; on SQL
+  Server, a login with `CREATE ANY DATABASE` (e.g. `dbcreator`).
+- With a separate apply identity (`apply-azure-client-id` or
+  `apply-sql-user`), the plan
   identity must still be able to connect to `master` (to see that the
   database is missing), and, once the apply identity has created the
   database, become a user of it before the next plan: only the creator is
   `dbo`. Using the server's Entra administrator for both avoids this.
 - This is not `CreateNewDatabase`, which drops and recreates an existing
   database on every publish and stays refused.
+
+## SQL authentication
+
+For servers that can't use Entra ID, such as SQL Server on a VM or on
+premises, the workflow signs in with a SQL login: set `sql-user` and pass
+the `sql-password` secret. There is then no Azure sign-in, and `azure-cli`
+needn't be pinned. `apply-sql-user` and `apply-sql-password` give the apply
+job its own login, so the plan's login needn't be able to change anything:
+when either is set, the apply needs both and never falls back to
+`sql-user`.
+
+One login serves every deployment of a call, and a caller's
+`${{ secrets.X }}` resolves at repository or organization level, since a
+reusable workflow can't read the secrets of the environment it runs in. For
+a login per environment, make one call per deployment with `deployments`
+and its own secrets:
+
+```yaml
+jobs:
+  dev:
+    uses: JoshSLawrence/actions/.github/workflows/sqlproject.yaml@v0.12.0
+    permissions:
+      actions: read
+      contents: read
+      id-token: write # requested by the workflow; unused with SQL logins
+      pull-requests: write
+    with:
+      working-directory: database/core
+      deployments: deployments/dev.publish.xml
+      apply-environment: dev
+      sql-user: ${{ vars.DEV_SQL_PLAN_USER }}
+      apply-sql-user: ${{ vars.DEV_SQL_DEPLOY_USER }}
+    secrets:
+      sql-password: ${{ secrets.DEV_SQL_PLAN_PASSWORD }}
+      apply-sql-password: ${{ secrets.DEV_SQL_DEPLOY_PASSWORD }}
+  # prod: the same, with deployments/prod.publish.xml and the PROD_ names
+```
+
+- **Certificates are validated** unless the profile says otherwise. For a
+  server with a self-signed certificate, add `TrustServerCertificate=True`
+  to the profile's `TargetConnectionString`, e.g.
+  `Data Source=sqlvm-dev.contoso.internal;Encrypt=True;TrustServerCertificate=True`.
+  It is per deployment and reviewed like the rest of the profile; prefer a
+  certificate the runner trusts.
+- **The password is a repository (or organization) secret,** so any
+  workflow in the caller's repository can read it, not only the jobs the
+  environment's reviewers approve. Entra ID doesn't have this gap (a
+  federated credential can be limited to `environment:prod`): prefer it
+  wherever the server supports it, and give the plan its own login that
+  can't change anything.
+- **The password** may not contain a double quote or a line break, which
+  can't be passed to SqlPackage safely. It is masked, written only into the
+  mode-600 response file, and scrubbed from SqlPackage's output, like the
+  token.
+- **Credentials stay out of profiles**: a profile with a user or password is
+  still refused.
+- **Callers still grant `id-token: write`**: the plan and apply jobs request
+  it for Entra ID, and a reusable workflow's permissions can't depend on an
+  input. With SQL authentication it is never used.
 
 ## Composite actions
 
@@ -375,24 +451,29 @@ WORKING_DIR=tests/fixtures/sqlproject/basic \
   sqlproject/scripts/plan.sh
 ```
 
-For a database in a local container, set `SQL_AUTH=sql`, `SQL_USER` and
-`SQL_PASSWORD` (the workflows never do); the repository's engine test does.
+For a database in a local container, set `SQL_USER` and `SQL_PASSWORD`,
+with `TrustServerCertificate=True` in the profile for the container's
+self-signed certificate, as the repository's engine test does.
 
 ## Security notes
 
-- **OIDC only,** no client secrets. The token comes from
+- **OIDC by default,** no client secrets. The token comes from
   `az account get-access-token` per SqlPackage call, is masked, and is
   written only into a mode-600 response file in a private temp directory,
   deleted on exit. It is never on a command line, in the environment of
   other steps, in an output, an artifact or a summary, and it is scrubbed
   from SqlPackage's output (which echoes malformed arguments).
+- **SQL authentication** passes the password the same way, only to the
+  plan and publish steps; see [SQL authentication](#sql-authentication) for
+  why it is weaker than OIDC.
 - **The plan artifact** holds the dacpacs (schema and deployment scripts),
   the committed profile, server and database names, the reports and the
   script. Profiles with credentials are refused. SQLCMD variables are in the
   script and the PR comment: not for secrets. Artifacts of a public
   repository can be downloaded by any signed-in user.
 - **Least privilege:** the build has `contents: read` only; plan and apply
-  are the only jobs with `id-token: write`.
+  are the only jobs with `id-token: write`, and the only ones given SQL
+  passwords.
 - **No caches:** NuGet packages are not cached, so nothing restored into an
   apply job can have been poisoned by another run.
 - **The base-commit build** runs the target branch's own code, never a
@@ -412,7 +493,8 @@ For a database in a local container, set `SQL_AUTH=sql`, `SQL_USER` and
   publish longer than that may fail when it reconnects.
 - No drift workflow yet: every PR plan shows drift in additive mode's "Kept"
   list, and the apply refuses if the database changed after the plan.
-- SQL authentication is for local runs only.
+- One SQL login (and apply login) per call: make a call per deployment for
+  more.
 - The deployment-scripts comparison assumes PRs apply before they merge
   under a required check.
 - SqlPackage ignores a profile's properties without the MSBuild namespace on

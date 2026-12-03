@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The engine test's profile (tests/sqlproject/engine-test.sh): a throwaway
-  SQL Server container, with SQL authentication supplied by the test's own
-  SQL_AUTH mode. AllowIncompatiblePlatform lets an Azure SQL project publish
-  to a local SQL Server.
+  SQL Server container, with SQL authentication supplied by the test (as the
+  workflow's sql-user input and sql-password secret would). The container's
+  certificate is self-signed, so the profile trusts it
+  (TrustServerCertificate=True); the workflow never does that on its own.
+  AllowIncompatiblePlatform lets an Azure SQL project publish to a local
+  SQL Server.
 -->
 <Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <TargetDatabaseName>fixture</TargetDatabaseName>
-    <TargetConnectionString>Data Source=localhost,14330;Encrypt=True</TargetConnectionString>
+    <TargetConnectionString>Data Source=localhost,14330;Encrypt=True;TrustServerCertificate=True</TargetConnectionString>
     <AllowIncompatiblePlatform>True</AllowIncompatiblePlatform>
     <ScriptDatabaseOptions>False</ScriptDatabaseOptions>
   </PropertyGroup>

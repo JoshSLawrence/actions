@@ -13,7 +13,7 @@
 #   the summary on the PR. A plan with possible data loss is blocked unless
 #   allow-data-loss is on; a database that doesn't exist fails the plan
 #   unless create-database is on (then the publish creates it). Skipped for
-#   fork PRs and Dependabot, which get no OIDC token.
+#   fork PRs and Dependabot, which get no OIDC token or secrets.
 # - apply: only when the plan has changes. Waits for the apply environment's
 #   approval, checks the plan is still current (the PR is at the planned
 #   commit and the project's files haven't changed on the target branch),
@@ -22,6 +22,12 @@
 #   then publishes exactly that plan. A PR run applies from the PR, before
 #   merge (apply-from-pr), so the default branch only holds what was
 #   applied; other runs apply only on the default branch.
+#
+# Sign-in: Entra ID via OIDC (azure/login, then a token for the database),
+# or SQL authentication when sql-user or the sql-password secret is set --
+# then no Azure sign-in. apply-sql-user and apply-sql-password give the
+# apply its own login. Whether the server's certificate is validated is the
+# publish profile's (TrustServerCertificate in TargetConnectionString).
 #
 # Runners: every runs-on input is a label, or JSON when it starts with { or
 # [ -- an array of labels or a runner group -- which each job's runs-on
@@ -199,6 +205,32 @@ on:
         description: "Azure subscription ID (default: the AZURE_SUBSCRIPTION_ID variable; azure/login needs one, the token itself doesn't)."
         type: string
         default: ""
+      # --- SQL authentication (instead of Entra ID) ---------------------------
+      sql-user:
+        description: >-
+          SQL login of the plan job, and of the apply job unless apply-sql-user
+          or apply-sql-password is set. With the sql-password secret, it
+          replaces the Azure sign-in (Entra ID via OIDC) for every deployment
+          of the call.
+        type: string
+        default: ""
+      apply-sql-user:
+        description: >-
+          Separate (write) SQL login for the apply job, with the
+          apply-sql-password secret. When either is set, the apply needs both
+          and uses them instead of sql-user.
+        type: string
+        default: ""
+
+    secrets:
+      sql-password:
+        description: >-
+          Password of sql-user. Setting it or sql-user switches the call to SQL
+          authentication.
+        required: false
+      apply-sql-password:
+        description: Password of apply-sql-user.
+        required: false
 
     outputs:
       has-changes:
@@ -240,7 +272,7 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
-      id-token: write # Azure OIDC (the token for the database)
+      id-token: write # Azure OIDC (the token for the database; unused with SQL authentication)
       pull-requests: write # plan comment
     outputs:
       has-changes: ${{ steps.plan.outputs.has-changes }}
@@ -255,6 +287,9 @@ jobs:
       ARM_CLIENT_ID: ${{ inputs.azure-client-id || vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ inputs.azure-tenant-id || vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
+      # sql when sql-user or sql-password is set (the plan then checks both
+      # are), else entra: Entra ID via OIDC
+      SQL_AUTH: ${{ (inputs.sql-user != '' || secrets.sql-password != '') && 'sql' || 'entra' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -267,14 +302,15 @@ jobs:
           path: ${{ runner.temp }}/sqlproject-dacpac
 
       - name: Azure login
-        if: inputs.target-dacpac == ''
+        if: inputs.target-dacpac == '' && env.SQL_AUTH == 'entra'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ env.ARM_CLIENT_ID }}
           tenant-id: ${{ env.ARM_TENANT_ID }}
           subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
 
-      # azure-cli (the token) only when planning against a database
+      # azure-cli (the token) only when planning against a database with
+      # Entra ID
       - name: Set up tools
         uses: $/shared/setup
         with:
@@ -283,7 +319,7 @@ jobs:
             dotnet
             dotnet:microsoft.sqlpackage
             yq
-            ${{ inputs.target-dacpac == '' && 'azure-cli' || '' }}
+            ${{ inputs.target-dacpac == '' && env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
 
       - name: Plan
@@ -304,6 +340,8 @@ jobs:
           allow-data-loss: ${{ inputs.allow-data-loss }}
           create-database: ${{ inputs.create-database }}
           target-dacpac: ${{ inputs.target-dacpac }}
+          sql-user: ${{ inputs.sql-user }}
+          sql-password: ${{ secrets.sql-password }}
 
       # The plan holds the dacpacs (schema and deployment scripts), the
       # committed profile, the target's names and the reports -- no
@@ -371,7 +409,7 @@ jobs:
     permissions:
       actions: read # environment protection rules; who approved, for the PR comment
       contents: read
-      id-token: write # Azure OIDC
+      id-token: write # Azure OIDC (unused with SQL authentication)
       pull-requests: write # apply result comment
     outputs:
       applied: ${{ steps.apply.outcome == 'success' }}
@@ -379,6 +417,20 @@ jobs:
       ARM_CLIENT_ID: ${{ inputs.apply-azure-client-id || inputs.azure-client-id || vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ inputs.azure-tenant-id || vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
+      # The apply's own SQL login when apply-sql-user or apply-sql-password
+      # is set (the apply then checks both are), else the call's, else none:
+      # Entra ID via OIDC
+      SQL_LOGIN: >-
+        ${{
+          (inputs.apply-sql-user != '' || secrets.apply-sql-password != '') && 'apply' ||
+          (inputs.sql-user != '' || secrets.sql-password != '') && 'call' ||
+          'none'
+        }}
+      SQL_AUTH: >-
+        ${{
+          (inputs.apply-sql-user != '' || secrets.apply-sql-password != '' ||
+            inputs.sql-user != '' || secrets.sql-password != '') && 'sql' || 'entra'
+        }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -393,6 +445,7 @@ jobs:
           path: ${{ runner.temp }}/sqlproject-plan
 
       - name: Azure login
+        if: env.SQL_AUTH == 'entra'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ env.ARM_CLIENT_ID }}
@@ -403,7 +456,11 @@ jobs:
         uses: $/shared/setup
         with:
           working-directory: ${{ inputs.working-directory }}
-          required-tools: dotnet dotnet:microsoft.sqlpackage yq azure-cli
+          required-tools: >-
+            dotnet
+            dotnet:microsoft.sqlpackage
+            yq
+            ${{ env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
 
       - name: Apply
@@ -415,6 +472,19 @@ jobs:
           plan-sha256: ${{ needs.plan.outputs.plan-sha256 }}
           environment: ${{ inputs.apply-environment }}
           preflight-paths: ${{ inputs.preflight-paths }}
+          # Each tests SQL_LOGIN in turn, so an empty apply-sql-user or
+          # apply-sql-password stays empty (and is refused) rather than
+          # falling back to the call's: `a && '' || b` would give b
+          sql-user: >-
+            ${{
+              env.SQL_LOGIN == 'apply' && inputs.apply-sql-user ||
+              env.SQL_LOGIN == 'call' && inputs.sql-user || ''
+            }}
+          sql-password: >-
+            ${{
+              env.SQL_LOGIN == 'apply' && secrets.apply-sql-password ||
+              env.SQL_LOGIN == 'call' && secrets.sql-password || ''
+            }}
 
       - name: Comment apply result on PR
         if: ${{ !cancelled() && github.event_name == 'pull_request' && inputs.pr-comment }}

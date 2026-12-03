@@ -48,9 +48,13 @@
 #   TITLE              - heading for the job summary
 #   HEAD_SHA, TARGET_BRANCH, TARGET_SHA, PR_NUMBER
 #                      - describe what's being planned, for the summary
-#   SQL_AUTH           - entra (default): a token from az, so azure/login
-#                        first; sql: SQL_USER and SQL_PASSWORD, for local runs
-#                        against a container. The workflows never set it.
+#   SQL_USER, SQL_PASSWORD
+#                      - SQL authentication (the sql-user input and
+#                        sql-password secret): both, or neither for Entra ID
+#                        (a token from az, so azure/login first). Ignored
+#                        offline. Certificate validation is the profile's
+#                        (TrustServerCertificate in its connection string).
+#   SQL_AUTH           - entra or sql, to override the choice above
 #
 # Outputs:
 #   has-changes    - "true" if the report has any operation, the database
@@ -95,9 +99,9 @@ DEPLOYMENT_SCRIPTS="${DEPLOYMENT_SCRIPTS:-changed}"
 ALLOW_DATA_LOSS="${ALLOW_DATA_LOSS:-false}"
 CREATE_DATABASE="${CREATE_DATABASE:-false}"
 TARGET_DACPAC="${TARGET_DACPAC:-}"
-SQL_AUTH="${SQL_AUTH:-entra}"
+SQL_AUTH="$(sql_auth_mode)"
 
-log_config WORKING_DIR DACPAC_DIR PLAN_DIR DEPLOYMENT PROFILE DEPLOY_MODE KEEP_OBJECT_TYPES DEPLOYMENT_SCRIPTS ALLOW_DATA_LOSS CREATE_DATABASE TARGET_DACPAC SQL_AUTH
+log_config WORKING_DIR DACPAC_DIR PLAN_DIR DEPLOYMENT PROFILE DEPLOY_MODE KEEP_OBJECT_TYPES DEPLOYMENT_SCRIPTS ALLOW_DATA_LOSS CREATE_DATABASE TARGET_DACPAC SQL_AUTH SQL_USER
 
 rm -rf "$PLAN_DIR" "$WORK_DIR"
 mkdir -p "$PLAN_DIR/deploy/dacpac" "$WORK_DIR"
@@ -202,8 +206,12 @@ fi
 SQL_ONLINE=true
 if [ "$offline" = true ]; then
   SQL_ONLINE=false
-elif [ "$SQL_AUTH" != sql ]; then
-  require_mise_tool azure-cli
+else
+  auth_problems="$(sql_auth_problems)"
+  [ -z "$auth_problems" ] || fail "${auth_problems//$'\n'/ }"
+  if [ "$SQL_AUTH" = entra ]; then
+    require_mise_tool azure-cli
+  fi
 fi
 set_output server "$server"
 set_output database "$database"
@@ -250,7 +258,7 @@ sql_failed() {
   if [ "$offline" = true ]; then
     fail "SqlPackage ${what} failed (see the output below). Check the project's dacpac and ${TARGET_DACPAC}." "$log"
   else
-    fail "SqlPackage ${what} failed (see the output below). The runner must reach ${server} (a private endpoint needs a runner in the network), and the identity must be a user of ${database} (e.g. the server's Entra admin)." "$log"
+    fail "SqlPackage ${what} failed (see the output below). The runner must reach ${server} (a private endpoint needs a runner in the network), and $(sql_identity) must be a user of ${database} that can deploy, over a connection whose certificate validates (or TrustServerCertificate=True in the profile's connection string, for a self-signed one)." "$log"
   fi
 }
 

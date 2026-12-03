@@ -101,9 +101,9 @@ sql_profile_problems() {
     ( if .database == "" then "\($file): no TargetDatabaseName. Add <TargetDatabaseName> to the profile: it names the database this deployment publishes to." else empty end ),
     ( if .server == "" then "\($file): no server in TargetConnectionString. Add one, e.g. <TargetConnectionString>Data Source=myserver.database.windows.net;Encrypt=True</TargetConnectionString>." else empty end ),
     ( keys_in(["password", "pwd", "user id", "uid", "user", "authentication", "integrated security"])
-      | if length > 0 then "\($file): TargetConnectionString has credentials (\(join(", "))). CI signs in with Entra ID; keep credentials out of profiles." else empty end ),
+      | if length > 0 then "\($file): TargetConnectionString has credentials (\(join(", "))). Keep credentials out of profiles: the workflow signs in with Entra ID, or with the sql-user input and sql-password secret." else empty end ),
     ( .properties | keys[] | select(ascii_downcase | IN("targetuser", "targetpassword"))
-      | "\($file): \(.) is set. CI signs in with Entra ID; keep credentials out of profiles." ),
+      | "\($file): \(.) is set. Keep credentials out of profiles: the workflow signs in with Entra ID, or with the sql-user input and sql-password secret." ),
     ( .properties | keys[] | ascii_downcase as $k | select($owned | has($k))
       | "\($file): \(.) is set, but the workflow owns it. Remove it from the profile; set the \($owned[$k]) input instead." ),
     ( .properties | to_entries[] | select((.key | ascii_downcase) == "createnewdatabase" and (.value | ascii_downcase) == "true")
@@ -204,6 +204,53 @@ sql_kept_args() {
 
 # --- Authentication -------------------------------------------------------------
 
+# Print how SqlPackage signs in: SQL_AUTH if set, else sql when SQL_USER or
+# SQL_PASSWORD is (the plan and apply actions set them from the sql-user
+# input and sql-password secret), else entra
+sql_auth_mode() {
+  if [ -n "${SQL_AUTH:-}" ]; then
+    echo "$SQL_AUTH"
+  elif [ -n "${SQL_USER:-}" ] || [ -n "${SQL_PASSWORD:-}" ]; then
+    echo sql
+  else
+    echo entra
+  fi
+}
+
+# Print what is wrong with the sign-in settings, one line each, never echoing
+# the password
+sql_auth_problems() {
+  local mode
+  mode="$(sql_auth_mode)"
+  case "$mode" in
+    entra) return 0 ;;
+    sql) ;;
+    *)
+      echo "SQL_AUTH '${mode}' isn't valid. Use entra (a token from az) or sql (SQL_USER and SQL_PASSWORD), or leave it unset."
+      return 0
+      ;;
+  esac
+  if [ -z "${SQL_USER:-}" ]; then
+    echo "SQL authentication needs a user and a password, and the user is empty. Set the sql-user input with the sql-password secret (for the apply job, apply-sql-user with apply-sql-password, when either is set); locally, SQL_USER with SQL_PASSWORD."
+  elif [[ "$SQL_USER" == *'"'* || "$SQL_USER" == *$'\n'* || "$SQL_USER" == *$'\r'* ]]; then
+    echo "The SQL user has a double quote or a line break, which the workflow cannot pass to SqlPackage safely. Use a login without one."
+  fi
+  if [ -z "${SQL_PASSWORD:-}" ]; then
+    echo "SQL authentication needs a user and a password, and the password is empty. Pass the sql-password secret with the sql-user input (for the apply job, apply-sql-password with apply-sql-user, when either is set), and check the secret exists where the caller reads it; locally, set SQL_PASSWORD with SQL_USER."
+  elif [[ "$SQL_PASSWORD" == *'"'* || "$SQL_PASSWORD" == *$'\n'* || "$SQL_PASSWORD" == *$'\r'* ]]; then
+    echo "The SQL password has a double quote or a line break, which the workflow cannot pass to SqlPackage safely (SqlPackage would echo it). Change the login's password to one without."
+  fi
+}
+
+# Print who signs in, for error messages: the SQL login, or the Entra identity
+sql_identity() {
+  if [ "$(sql_auth_mode)" = sql ]; then
+    echo "the SQL login ${SQL_USER:-}"
+  else
+    echo "the Azure identity (e.g. the server's Entra admin)"
+  fi
+}
+
 # Print an Entra access token for Azure SQL from the az session. The caller
 # masks it, outside the command substitution (the mask command is written to
 # stdout): token="$(sql_access_token)"; mask_value "$token".
@@ -232,9 +279,10 @@ sql_cleanup_run() {
 # Run SqlPackage with an action and arguments, and print its exit code's
 # worth of output to the log file (scrubbed of the secret). Every argument
 # goes into a response file (sqlpackage @file), one double-quoted line each,
-# together with the secret -- the access token, or in SQL_AUTH=sql mode
-# (local runs against a container only) SQL_USER and SQL_PASSWORD -- so no
-# secret is ever on a command line. The file is mode 600 in a private temp
+# together with the secret -- the access token, or with SQL authentication
+# (sql_auth_mode) SQL_USER and SQL_PASSWORD -- so no secret is ever on a
+# command line. Certificate validation is the profile's: its
+# TargetConnectionString may say TrustServerCertificate=True. The file is mode 600 in a private temp
 # directory, deleted afterwards. Quoting matters: SqlPackage echoes a
 # malformed argument, secret included, so values with a double quote or line
 # break are refused before they reach here.
@@ -261,15 +309,18 @@ sql_run() {
   } >> "$rsp"
 
   if [ "${SQL_ONLINE:-true}" = true ]; then
-    if [ "${SQL_AUTH:-entra}" = sql ]; then
-      require_env SQL_USER "SQL_AUTH=sql is for local runs against a container: set SQL_USER and SQL_PASSWORD."
-      require_env SQL_PASSWORD "SQL_AUTH=sql is for local runs against a container: set SQL_USER and SQL_PASSWORD."
+    if [ "$(sql_auth_mode)" = sql ]; then
+      # The scripts check sql_auth_problems first; this is defense in depth
+      if [ -n "$(sql_auth_problems)" ]; then
+        log_error "SQL authentication isn't set up: $(sql_auth_problems | tr '\n' ' ')"
+        sql_cleanup_run
+        return 1
+      fi
       secret="$SQL_PASSWORD"
       mask_value "$secret"
       {
         printf '"%s"\n' "/TargetUser:${SQL_USER}"
         printf '"%s"\n' "/TargetPassword:${secret}"
-        printf '"%s"\n' "/TargetTrustServerCertificate:True"
       } >> "$rsp"
     else
       if ! token="$(sql_access_token)"; then

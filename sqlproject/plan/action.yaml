@@ -10,7 +10,8 @@ description: >-
   create-database is on. Upload plan-dir as an artifact for
   sqlproject/apply when has-changes is true. Sign in with azure/login and
   run shared/setup (dotnet, dotnet:microsoft.sqlpackage, yq and azure-cli
-  pinned) first; with target-dacpac, no sign-in or azure-cli is needed.
+  pinned) first; with SQL authentication (sql-user and sql-password) or
+  target-dacpac, no Azure sign-in or azure-cli is needed.
 
 inputs:
   working-directory:
@@ -67,6 +68,14 @@ inputs:
     default: "false"
   target-dacpac:
     description: Plan against this dacpac, relative to the working directory, instead of the database (no Azure access).
+    required: false
+    default: ""
+  sql-user:
+    description: "SQL authentication: the login (with sql-password). Empty: Entra ID, with a token from az."
+    required: false
+    default: ""
+  sql-password:
+    description: SQL authentication -- the login's password (pass a secret). Never written to the plan.
     required: false
     default: ""
   plan-dir:
@@ -148,6 +157,8 @@ runs:
         ALLOW_DATA_LOSS: ${{ inputs.allow-data-loss }}
         CREATE_DATABASE: ${{ inputs.create-database }}
         TARGET_DACPAC: ${{ inputs.target-dacpac }}
+        SQL_USER: ${{ inputs.sql-user }}
+        SQL_PASSWORD: ${{ inputs.sql-password }}
         TITLE: ${{ steps.names.outputs.title }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -1,6 +1,6 @@
 # Design: SQL database projects
 
-- **Status:** approved (revision 3), 2026-10-09
+- **Status:** approved (revision 4: SQL authentication), 2026-12-03
 - **Ships as:** `v0.5.0`
 
 ## Summary
@@ -37,7 +37,7 @@ this document records the decisions and why.
 | Deployment scripts | Pre/post-deployment scripts do not show in a report. Input `deployment-scripts`: `changed` (default; compared with what is deployed) or `always`. |
 | Possible data loss | `DataIssue` alerts block the plan unless `allow-data-loss` is on; then Publish uses `BlockOnPossibleDataLoss=False`. |
 | Missing database | Fails the plan unless `create-database` is on (default off); then the plan says it creates the database, and Publish does. |
-| Auth | `azure/login` (OIDC), then `az account get-access-token --resource https://database.windows.net/`, passed as `/AccessToken` inside a mode-600 response file, never on a command line. |
+| Auth | `azure/login` (OIDC), then `az account get-access-token --resource https://database.windows.net/`, passed as `/AccessToken` inside a mode-600 response file, never on a command line. Or SQL authentication (added in `v0.12.0`): the `sql-user` input and `sql-password` secret, with an `apply-sql-user` / `apply-sql-password` pair for the apply, passed the same way. |
 | Tools | Pinned in the project folder's `mise.toml`: `dotnet`, `"dotnet:microsoft.sqlpackage"` (mise's dotnet backend), `yq`, plus `azure-cli` and `uv` for online plans. |
 | Triggers | `pull_request` and `workflow_dispatch`; `push` to the default branch only with `apply-from-pr: false`. |
 | Drift detection | Deferred. Every PR plan already shows drift (the kept list), and the apply refuses if the database changed after the plan. |
@@ -94,7 +94,40 @@ later is an informed, reviewed one-line change.
 - **Token lifetime.** Entra tokens last about an hour and SqlClient cannot
   refresh an `/AccessToken`; a publish that runs longer may fail on
   reconnect. A later version can switch to SqlClient's
-  `Active Directory Default`, which refreshes, if it happens.
+  `Active Directory Default`, which refreshes, if it happens. SQL logins
+  have no such limit.
+
+## SQL authentication
+
+Added in `v0.12.0`, for servers that can't use Entra ID (SQL Server on a VM
+or on premises).
+
+- **Inputs, like OpenTofu's credentials:** `sql-user` and the `sql-password`
+  secret; setting either switches the call to SQL authentication (no
+  `azure/login`, no `azure-cli`), and the scripts refuse one without the
+  other. `apply-sql-user` and `apply-sql-password` override them for the
+  apply as a pair, as `apply-azure-client-id` does, so the plan's login
+  needn't be able to change anything. The apply job's expressions test which
+  pair is in use one by one, so an empty half of the apply pair stays empty
+  and is refused instead of falling back to the call's.
+- **One login per call.** A reusable workflow can't read the secrets of the
+  environment its job runs in (see the OpenTofu design's constraints), so
+  the caller passes repository or organization secrets, and every
+  deployment of a call shares them. A login per deployment is a call per
+  deployment (`deployments`); a per-deployment secret format of our own was
+  not worth its write-only, unreviewable lines.
+- **The trade-off:** a repository secret is readable by any workflow of the
+  caller's repository, where a federated credential can be limited to one
+  environment. The README says so and recommends Entra ID wherever it works.
+- **Certificate trust is the profile's.** SqlPackage keeps a profile's
+  `TrustServerCertificate=True` even with `/TargetServerName` on the command
+  line (checked with SqlPackage 170.5.96 against SQL Server 2022: refused
+  without it, connected with it). So it is per deployment, reviewed in the
+  profile and covered by the plan's digest, and no input is needed. The
+  workflow never trusts a certificate itself; the local `SQL_AUTH=sql` mode
+  used to, and no longer does.
+- **`id-token: write` stays requested:** a reusable workflow's job
+  permissions can't depend on an input, so callers grant it either way.
 
 ## Deployment scripts
 
@@ -147,6 +180,9 @@ either way: they also run with every schema change.
 - A command line beats the profile, so the server and database are read
   from the profile and passed explicitly with `/AccessToken`.
 - `/UniversalAuthentication` is interactive and unusable in CI.
+- A SQL login's password goes into the same response file as
+  `/TargetPassword`. One with a double quote or a line break is refused
+  without being printed, since the line couldn't be quoted safely.
 - No caches: a NuGet cache restored into apply jobs would be a poisoning
   risk.
 
@@ -177,7 +213,9 @@ they are easy to get wrong:
   in `tests/sqlproject/fixtures/`, and throwaway Git repositories for the
   deployment-scripts comparison.
 - `tests/sqlproject/engine-test.sh` (CI job "SQL project engine"): the real
-  scripts against a SQL Server container, with SQL authentication.
+  scripts against a SQL Server container, with SQL authentication as the
+  workflow passes it, and the container's self-signed certificate trusted
+  by the profile.
 - CI end-to-end calls: "E2E sqlproject" (additive) and "E2E sqlproject
   truth", planning the fixture offline against `ci/baseline.dacpac`
   (`tests/sqlproject/make-baseline.sh` rebuilds it).
