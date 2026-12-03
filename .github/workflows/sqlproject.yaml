@@ -26,7 +26,7 @@
 #
 # Sign-in: Entra ID via OIDC, or SQL authentication when sql-user or the
 # sql-password secret is set (apply-sql-user and apply-sql-password give the
-# apply its own login). One login serves every deployment of a call: for a
+# apply its own login; the plan still needs sql-user's). One login serves every deployment of a call: for a
 # login per deployment, make a call per deployment (deployments).
 #
 # Job layout (deliberate):
@@ -238,7 +238,8 @@ on:
         description: >-
           Separate (write) SQL login for the apply job, with the
           apply-sql-password secret. When either is set, the apply needs both
-          and uses them instead of sql-user.
+          and uses them instead of sql-user, and the plan still needs sql-user
+          and sql-password (it signs in with a SQL login too).
         type: string
         default: ""
 

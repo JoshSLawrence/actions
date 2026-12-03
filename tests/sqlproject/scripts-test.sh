@@ -96,6 +96,10 @@ printf '%s\n' "$@" >> "$STUB_LOG/argv.log"
 n=$(($(find "$STUB_LOG/calls" -name '*.rsp' | wc -l) + 1))
 cp "$rsp" "$STUB_LOG/calls/$n.rsp"
 (stat -c %a "$rsp" 2> /dev/null || stat -f %Lp "$rsp") > "$STUB_LOG/calls/$n.mode"
+# Whether the password reached SqlPackage's environment (it must not)
+if [ -n "${SQL_PASSWORD+set}" ]; then
+  echo "SQL_PASSWORD" >> "$STUB_LOG/env.log"
+fi
 action="" out=""
 while IFS= read -r line; do
   line="${line#\"}"
@@ -296,6 +300,7 @@ reset_stub_log() {
   : > "$STUB_LOG/argv.log"
   : > "$STUB_LOG/actions.log"
   : > "$STUB_LOG/az.log"
+  : > "$STUB_LOG/env.log"
   rm -rf "${WORK:?}/runner"
   mkdir -p "$WORK/runner"
 }
@@ -836,6 +841,8 @@ plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_ECHO_SECRET=1
 expect "secrets: the password isn't on a command line" "0" "$(grep -c 'Sup3rSecret' "$STUB_LOG/argv.log" || true)"
 expect "secrets: the password isn't in the plan" "0" "$(grep -rl 'Sup3rSecret' "$PLAN" | wc -l | tr -d ' ')"
 expect "secrets: no token is fetched" "" "$(cat "$STUB_LOG/az.log")"
+expect "secrets: SqlPackage ran (two reports and a script)" "3" "$(wc -l < "$STUB_LOG/actions.log" | tr -d ' ')"
+expect "secrets: the password isn't in SqlPackage's environment" "" "$(cat "$STUB_LOG/env.log")"
 plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret STUB_FAIL=DeployReport
 expect_log "secrets: a failure names the SQL login" "the SQL login sa must be a user of sqldb-dev"
 expect_log "secrets: ... and the certificate setting" "TrustServerCertificate=True in the profile's connection string"
@@ -861,6 +868,24 @@ plan SQL_AUTH=certificate
 expect_log "secrets: an unknown SQL_AUTH is refused" "SQL_AUTH 'certificate' isn't valid"
 plan SQL_AUTH=sql
 expect_log "secrets: SQL_AUTH=sql needs both" "and the user is empty"
+# The apply's login is checked by the plan, before anyone approves the apply
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=user
+expect "secrets: an apply user without its password fails the plan" "1" "$status"
+expect_log "secrets: ... saying so" "apply-sql-user is set, but the apply-sql-password secret isn't"
+expect "secrets: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=password
+expect "secrets: an apply password without its user fails the plan" "1" "$status"
+expect_log "secrets: ... saying so" "The apply-sql-password secret is set, but apply-sql-user isn't"
+plan SQL_AUTH=sql APPLY_SQL_LOGIN=both
+expect "secrets: an apply login without the plan's fails the plan" "1" "$status"
+expect_log "secrets: ... saying the plan needs one too" "but sql-user and sql-password aren't"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=both
+expect "secrets: both logins complete: the plan succeeds" "0" "$status"
+plan SQL_USER=sa SQL_PASSWORD=Sup3rSecret APPLY_SQL_LOGIN=maybe
+expect "secrets: an unknown APPLY_SQL_LOGIN is refused" "1" "$status"
+expect_log "secrets: ... saying so" "APPLY_SQL_LOGIN 'maybe' isn't valid"
+plan TARGET_DACPAC=ci/baseline.dacpac MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq" APPLY_SQL_LOGIN=user
+expect "secrets: offline ignores the apply's login" "0" "$status"
 plan TARGET_DACPAC=ci/baseline.dacpac MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq" SQL_USER=sa
 expect "secrets: offline ignores the SQL login" "0" "$status"
 expect "secrets: ... and passes no credentials" "0" "$(cat "$STUB_LOG"/calls/*.rsp | grep -c 'TargetUser\|TargetPassword\|AccessToken' || true)"
@@ -938,10 +963,12 @@ expect "apply: SQL authentication publishes, without azure-cli" "0" "$status"
 expect "apply: ... signing every call in as the login" "3" "$(grep -l '^"/TargetUser:deployer"$' "$STUB_LOG"/calls/*.rsp | wc -l | tr -d ' ')"
 expect "apply: ... with no token" "" "$(cat "$STUB_LOG/az.log")"
 expect_not_log "apply: ... and the password isn't in the log" "Dep10yS3cret"
+expect "apply: ... nor in SqlPackage's environment" "" "$(cat "$STUB_LOG/env.log")"
 apply SQL_USER=deployer
 expect "apply: a login without a password is refused" "1" "$status"
 expect_log "apply: ... saying which is missing" "and the password is empty"
 expect "apply: ... before SqlPackage runs" "" "$(cat "$STUB_LOG/actions.log")"
+expect_not_log "apply: ... with the login's own error, not SqlPackage's" "couldn't report"
 apply SQL_USER=deployer SQL_PASSWORD=Dep10yS3cret STUB_FAIL=DeployReport
 expect_log "apply: an unreachable database names the SQL login" "the SQL login deployer must be a user of sqldb-dev"
 

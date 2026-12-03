@@ -43,6 +43,9 @@ TMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 PLAN_DIR="${PLAN_DIR:-$TMP_ROOT/sqlproject-plan}"
 WORK_DIR="${WORK_DIR:-$TMP_ROOT/sqlproject-apply-work}"
 SQL_AUTH="$(sql_auth_mode)"
+# The password reaches SqlPackage only through its response file (sql_run,
+# in this shell), so keep it out of every child process's environment
+export -n SQL_PASSWORD
 log_config WORKING_DIR PLAN_DIR PLAN_SHA256 SQL_AUTH SQL_USER
 
 rm -rf "$WORK_DIR"

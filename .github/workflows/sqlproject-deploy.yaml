@@ -26,7 +26,8 @@
 # Sign-in: Entra ID via OIDC (azure/login, then a token for the database),
 # or SQL authentication when sql-user or the sql-password secret is set --
 # then no Azure sign-in. apply-sql-user and apply-sql-password give the
-# apply its own login. Whether the server's certificate is validated is the
+# apply its own login (the plan still signs in with sql-user's, checking
+# both logins are complete before anyone approves). Whether the server's certificate is validated is the
 # publish profile's (TrustServerCertificate in TargetConnectionString).
 #
 # Runners: every runs-on input is a label, or JSON when it starts with { or
@@ -218,7 +219,8 @@ on:
         description: >-
           Separate (write) SQL login for the apply job, with the
           apply-sql-password secret. When either is set, the apply needs both
-          and uses them instead of sql-user.
+          and uses them instead of sql-user, and the plan still needs sql-user
+          and sql-password (it signs in with a SQL login too).
         type: string
         default: ""
 
@@ -287,9 +289,14 @@ jobs:
       ARM_CLIENT_ID: ${{ inputs.azure-client-id || vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ inputs.azure-tenant-id || vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
-      # sql when sql-user or sql-password is set (the plan then checks both
-      # are), else entra: Entra ID via OIDC
-      SQL_AUTH: ${{ (inputs.sql-user != '' || secrets.sql-password != '') && 'sql' || 'entra' }}
+      # sql when any SQL login input or secret is set, the apply's included
+      # (the plan then checks the logins are complete), else entra: Entra ID
+      # via OIDC
+      SQL_AUTH: >-
+        ${{
+          (inputs.sql-user != '' || secrets.sql-password != '' ||
+            inputs.apply-sql-user != '' || secrets.apply-sql-password != '') && 'sql' || 'entra'
+        }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -342,6 +349,15 @@ jobs:
           target-dacpac: ${{ inputs.target-dacpac }}
           sql-user: ${{ inputs.sql-user }}
           sql-password: ${{ secrets.sql-password }}
+          # Which half of the apply's login is set -- never its password -- so
+          # half a pair fails here, before anyone approves the apply
+          apply-sql-login: >-
+            ${{
+              inputs.apply-sql-user != '' && secrets.apply-sql-password != '' && 'both' ||
+              inputs.apply-sql-user != '' && 'user' ||
+              secrets.apply-sql-password != '' && 'password' ||
+              'none'
+            }}
 
       # The plan holds the dacpacs (schema and deployment scripts), the
       # committed profile, the target's names and the reports -- no

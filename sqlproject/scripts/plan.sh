@@ -55,6 +55,11 @@
 #                        offline. Certificate validation is the profile's
 #                        (TrustServerCertificate in its connection string).
 #   SQL_AUTH           - entra or sql, to override the choice above
+#   APPLY_SQL_LOGIN    - which half of the apply's SQL login is set: both,
+#                        user, password or none (default). Checked here so a
+#                        mistake fails before the apply's approval: half a
+#                        pair fails, and so does both without SQL_USER and
+#                        SQL_PASSWORD. Ignored offline.
 #
 # Outputs:
 #   has-changes    - "true" if the report has any operation, the database
@@ -100,8 +105,12 @@ ALLOW_DATA_LOSS="${ALLOW_DATA_LOSS:-false}"
 CREATE_DATABASE="${CREATE_DATABASE:-false}"
 TARGET_DACPAC="${TARGET_DACPAC:-}"
 SQL_AUTH="$(sql_auth_mode)"
+APPLY_SQL_LOGIN="${APPLY_SQL_LOGIN:-none}"
+# The password reaches SqlPackage only through its response file (sql_run,
+# in this shell), so keep it out of every child process's environment
+export -n SQL_PASSWORD
 
-log_config WORKING_DIR DACPAC_DIR PLAN_DIR DEPLOYMENT PROFILE DEPLOY_MODE KEEP_OBJECT_TYPES DEPLOYMENT_SCRIPTS ALLOW_DATA_LOSS CREATE_DATABASE TARGET_DACPAC SQL_AUTH SQL_USER
+log_config WORKING_DIR DACPAC_DIR PLAN_DIR DEPLOYMENT PROFILE DEPLOY_MODE KEEP_OBJECT_TYPES DEPLOYMENT_SCRIPTS ALLOW_DATA_LOSS CREATE_DATABASE TARGET_DACPAC SQL_AUTH SQL_USER APPLY_SQL_LOGIN
 
 rm -rf "$PLAN_DIR" "$WORK_DIR"
 mkdir -p "$PLAN_DIR/deploy/dacpac" "$WORK_DIR"
@@ -207,6 +216,15 @@ SQL_ONLINE=true
 if [ "$offline" = true ]; then
   SQL_ONLINE=false
 else
+  case "$APPLY_SQL_LOGIN" in
+    none | both) ;;
+    user) fail "apply-sql-user is set, but the apply-sql-password secret isn't. They go together: set both for the apply's own login, or neither for the apply to use sql-user's. Check the secret exists where the caller reads it." ;;
+    password) fail "The apply-sql-password secret is set, but apply-sql-user isn't. They go together: set both for the apply's own login, or neither for the apply to use sql-user's." ;;
+    *) fail "APPLY_SQL_LOGIN '${APPLY_SQL_LOGIN}' isn't valid. Use both, user, password or none." ;;
+  esac
+  if [ "$APPLY_SQL_LOGIN" = both ] && [ -z "${SQL_USER:-}" ] && [ -z "${SQL_PASSWORD:-}" ]; then
+    fail "apply-sql-user and apply-sql-password are set, but sql-user and sql-password aren't. The plan signs in with a SQL login too: set sql-user and the sql-password secret (e.g. a login that can't change anything)."
+  fi
   auth_problems="$(sql_auth_problems)"
   [ -z "$auth_problems" ] || fail "${auth_problems//$'\n'/ }"
   if [ "$SQL_AUTH" = entra ]; then

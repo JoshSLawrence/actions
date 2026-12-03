@@ -109,7 +109,15 @@ or on premises).
   apply as a pair, as `apply-azure-client-id` does, so the plan's login
   needn't be able to change anything. The apply job's expressions test which
   pair is in use one by one, so an empty half of the apply pair stays empty
-  and is refused instead of falling back to the call's.
+  and is refused instead of falling back to the call's. The plan job also
+  gets which half of the apply pair is set (never its password), so half a
+  pair, or an apply login without the call's, fails before approval rather
+  than after. Entra ID for the plan with a SQL login for the apply is
+  refused: nobody asked for it, and allowing it later isn't breaking.
+- **The password stays out of child processes.** The action gives it to
+  the script's environment; the scripts un-export it at once, so only
+  `sql_run` (in the same shell) reads it into the response file, and
+  `mise`, `yq` and SqlPackage never see it in theirs.
 - **One login per call.** A reusable workflow can't read the secrets of the
   environment its job runs in (see the OpenTofu design's constraints), so
   the caller passes repository or organization secrets, and every

@@ -232,7 +232,7 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 | `azure-tenant-id` | `vars.AZURE_TENANT_ID` | Azure tenant |
 | `azure-subscription-id` | `vars.AZURE_SUBSCRIPTION_ID` | Azure subscription |
 | `sql-user` | none | SQL login of plan and apply, with `sql-password`: [SQL authentication](#sql-authentication) instead of Entra ID |
-| `apply-sql-user` | `sql-user` | Separate (write) SQL login for apply, with `apply-sql-password` |
+| `apply-sql-user` | `sql-user` when neither `apply-sql-*` is set | Separate (write) SQL login for apply, with `apply-sql-password`; needs `sql-user` too |
 
 | Secret | Description |
 | --- | --- |
@@ -368,7 +368,9 @@ the `sql-password` secret. There is then no Azure sign-in, and `azure-cli`
 needn't be pinned. `apply-sql-user` and `apply-sql-password` give the apply
 job its own login, so the plan's login needn't be able to change anything:
 when either is set, the apply needs both and never falls back to
-`sql-user`.
+`sql-user`. The plan checks this before anyone approves the apply, and it
+refuses an apply login without `sql-user` and `sql-password`: a plan with
+Entra ID and an apply with a SQL login isn't supported.
 
 One login serves every deployment of a call, and a caller's
 `${{ secrets.X }}` resolves at repository or organization level, since a
@@ -410,9 +412,12 @@ jobs:
   wherever the server supports it, and give the plan its own login that
   can't change anything.
 - **The password** may not contain a double quote or a line break, which
-  can't be passed to SqlPackage safely. It is masked, written only into the
-  mode-600 response file, and scrubbed from SqlPackage's output, like the
-  token.
+  can't be passed to SqlPackage safely. It reaches only the plan and
+  apply steps, where the scripts take it out of the environment of every
+  process they start; it is masked, written only into the mode-600
+  response file, and scrubbed from SqlPackage's output, like the token.
+- **The login's name** (not its password) is in error messages, so a
+  failed plan's PR comment can show it.
 - **Credentials stay out of profiles**: a profile with a user or password is
   still refused.
 - **Callers still grant `id-token: write`**: the plan and apply jobs request
