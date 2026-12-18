@@ -78,14 +78,6 @@ fi
 server="$(jq -r .server "$TARGET")"
 database="$(jq -r .database "$TARGET")"
 dacpac="$(jq -r .dacpac "$TARGET")"
-
-# Defense in depth: the plan job fails a plan with possible data loss that
-# isn't allowed, so none should get here
-planned_json="$(sql_report_json "$PLAN_DIR/deploy/deploy-report.xml")" || exit 1
-if [ -n "$(sql_data_loss "$planned_json")" ] && [ "$(jq -r .allow_data_loss "$TARGET")" != true ]; then
-  log_error "The plan has possible data loss, and allow-data-loss is off, so it can't be published. Change the project to avoid the loss, or re-run the workflow with allow-data-loss on."
-  exit 1
-fi
 log_info "Publishing ${dacpac} to ${database} on ${server}"
 
 cd_working_dir
@@ -94,6 +86,14 @@ require_mise_tool dotnet:microsoft.sqlpackage
 require_mise_tool yq
 if [ "$SQL_AUTH" = entra ]; then
   require_mise_tool azure-cli
+fi
+
+# Defense in depth: the plan job fails a plan with possible data loss that
+# isn't allowed, so none should get here
+planned_json="$(sql_report_json "$PLAN_DIR/deploy/deploy-report.xml")" || exit 1
+if [ -n "$(sql_data_loss "$planned_json")" ] && [ "$(jq -r .allow_data_loss "$TARGET")" != true ]; then
+  log_error "The plan has possible data loss, and allow-data-loss is off, so it can't be published. Change the project to avoid the loss, or re-run the workflow with allow-data-loss on."
+  exit 1
 fi
 
 mapfile -t common_args < <(sql_common_args "$PLAN_DIR")

@@ -56,7 +56,7 @@ cases=0
 #
 # First on PATH, so the scripts' `mise exec -- <tool>` runs them. mise itself
 # dispatches to a stub of the tool when there is one, else to the real one
-# (yq).
+# (yq), and records the global mise config each tool ran with.
 
 STUBS="$WORK/stubs"
 STUB_LOG="$WORK/stub-log"
@@ -71,6 +71,7 @@ case "${1:-}" in
     [ "${1:-}" = "--" ] && shift
     tool="$1"
     shift
+    echo "${MISE_GLOBAL_CONFIG_FILE:-}" >> "$STUB_LOG/mise.log"
     if [ -x "$STUBS/$tool" ]; then
       exec "$STUBS/$tool" "$@"
     fi
@@ -301,6 +302,7 @@ reset_stub_log() {
   : > "$STUB_LOG/actions.log"
   : > "$STUB_LOG/az.log"
   : > "$STUB_LOG/env.log"
+  : > "$STUB_LOG/mise.log"
   rm -rf "${WORK:?}/runner"
   mkdir -p "$WORK/runner"
 }
@@ -955,6 +957,11 @@ plan TARGET_DACPAC=ci/baseline.dacpac
 apply PLAN_SHA256="$(output plan-sha256)"
 expect "apply: an offline plan is refused" "1" "$status"
 expect_log "apply: ... with the reason" "was made against a dacpac"
+# The reviewed report is read before the database is: with the project's yq
+# too, not whatever the repository root or the runner has
+plan
+apply PLAN_SHA256="$(output plan-sha256)"
+expect "apply: every tool runs scoped to the project" "/nonexistent/actions-mise/config.toml" "$(sort -u "$STUB_LOG/mise.log")"
 # SQL authentication: the apply's login, checked before anything runs
 plan
 SHA="$(output plan-sha256)"
