@@ -167,14 +167,8 @@ while IFS= read -r file; do
   all_profiles+=("$file")
 done < <(cd "$dir" && find . \( -name .git -o -name bin -o -name obj \) -prune -o -type f -name '*.publish.xml' -print | sed 's|^\./||' | LC_ALL=C sort)
 
-# What else every plan depends on: the shared mise config, under the name
-# given and, when that's a symlink, the file it leads to. The list splits on
-# whitespace and reads a leading ! as an exclusion, so ? stands in for both.
-shared_preflight=""
-if [ -n "$shared_config" ]; then
-  shared_preflight="$(printf '%s\n' "$(normalize_path "$SHARED_MISE_CONFIG")" "${shared_config#"$(pwd -P)"/}" | LC_ALL=C sort -u)"
-  shared_preflight="$(tr ' \t!' '???' <<< "$shared_preflight")"
-fi
+# What else every plan depends on: the shared mise config (checked above)
+shared_preflight="$(shared_mise_config_entries)"
 
 deployment_list="[]"
 declare -A seen=()

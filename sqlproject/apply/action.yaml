@@ -41,7 +41,7 @@ inputs:
       Repository paths the plan depends on, space- or newline-separated: a
       change to any of them on the target branch since the plan makes it
       stale; an entry starting with ! excludes what it matches. Default: the
-      working directory, and mise-config if set.
+      working directory. mise-config is always added.
     required: false
     default: ""
   sql-user:
@@ -77,12 +77,8 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../../shared/scripts/apply-preflight.sh"'
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        PREFLIGHT_PATHS: >-
-          ${{
-            inputs.preflight-paths ||
-            inputs.mise-config != '' && format('{0} {1}', inputs.working-directory, inputs.mise-config) ||
-            inputs.working-directory
-          }}
+        PREFLIGHT_PATHS: ${{ inputs.preflight-paths || inputs.working-directory }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}

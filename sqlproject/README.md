@@ -206,6 +206,7 @@ database/
 ├── Alpha/               no mise.toml
 ├── Beta/                no mise.toml
 └── Gamma/
+    ├── global.json      asks for SDK 10.0.403
     └── mise.toml        only what differs: dotnet = "10.0.403"
 ```
 
@@ -239,7 +240,7 @@ jobs:
   (through a symlink too) fails the run before any tool is installed.
 - **On your machine:** put it in a `mise.toml` in a folder above the
   projects, as above. mise finds that by itself, so you get the versions CI
-  uses. A file anywhere else, or with another name (say
+  installs. A file anywhere else, or with another name (say
   `.github/sql-tools.toml`), works in CI only: mise on your machine won't
   read it. Your mise also reads what CI leaves out, such as the repository
   root's `mise.toml`.
@@ -254,8 +255,17 @@ jobs:
   project's own config there; if that doesn't pin `dotnet` either, the
   scripts count as changed, with a warning.
 
-**A project with a `global.json`** needs an SDK that satisfies it, and mise
-ignores `global.json` by default. Either:
+**Which .NET SDK runs:** the `dotnet` pin, shared or the project's own,
+installs an SDK but doesn't select it. mise keeps every SDK in one folder,
+and without a `global.json`, `dotnet` runs the highest one there. On a fresh
+runner that is usually the pinned one. On a runner that keeps mise's data
+between jobs, on your machine, or when the deployment-scripts comparison
+builds a base commit that pins a lower SDK, a higher one can run instead. If
+a project needs an exact SDK, give it a `global.json` with that version and
+`"rollForward": "disable"`.
+
+**A project with a `global.json`** needs an SDK installed that satisfies it,
+and mise ignores `global.json` by default. Either:
 
 - pin that SDK in the project's own `mise.toml`, with only that tool (Gamma
   above);
@@ -268,8 +278,9 @@ ignores `global.json` by default. Either:
   idiomatic_version_file_enable_tools = ["dotnet"]
   ```
 
-- or raise the shared pin: by default `dotnet` accepts a later patch of the
-  feature band `global.json` asks for (10.0.404 for 10.0.402).
+- or raise the shared pin: when the version `global.json` asks for isn't
+  installed, `dotnet` by default accepts a later patch of the same feature
+  band (10.0.404 for 10.0.402).
 
 ## Reference
 
@@ -345,7 +356,8 @@ with or without labels:
 
 `sqlproject-deploy.yaml` is the building block: plan and apply of one
 deployment, taking a `dacpac-artifact` (sqlproject/build's output) and the
-deployment's resolved `profile`.
+deployment's resolved `profile`. Called directly, its `preflight-paths` gets
+only `mise-config` added: if you set it, include the profile.
 
 ## Deploy modes
 

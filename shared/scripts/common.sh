@@ -347,6 +347,10 @@ shared_mise_config_path() {
   if [ -z "$input" ]; then
     return 0
   fi
+  if [[ "$input" == *[$'\n\r']* ]]; then
+    echo "mise-config '${input//[$'\n\r']/ }' has a line break. It names one file: write the path on one line, without a | block."
+    return 1
+  fi
   if [[ "$input" == /* ]] || ! path="$(normalize_path "$input")"; then
     echo "$outside"
     return 1
@@ -366,6 +370,24 @@ shared_mise_config_path() {
     return 1
   fi
   echo "$real"
+}
+
+# Print the entries that make the stale-plan check (apply-preflight.sh) watch
+# the mise config SHARED_MISE_CONFIG names, one per line: the path given and,
+# when that's a symlink, the file it leads to. Nothing if it's empty. Put them
+# last in the list, so no ! entry before them excludes the file. The list
+# splits on whitespace (list_items) and gives a leading ! or # a meaning of
+# its own, so ? (any one character) stands in for those. On a problem, print
+# what's wrong and fail, like shared_mise_config_path.
+shared_mise_config_entries() {
+  local real
+  real="$(shared_mise_config_path)" || {
+    echo "$real"
+    return 1
+  }
+  if [ -n "$real" ]; then
+    printf '%s\n' "$(normalize_path "$SHARED_MISE_CONFIG")" "${real#"$(pwd -P)"/}" | LC_ALL=C sort -u | tr ' \t!#' '????'
+  fi
 }
 
 # Every root module pins its own tools in its own mise config (its

@@ -161,12 +161,20 @@ equal `mise.toml` files, and a version bump was an edit to each.
   the scripts check the path themselves: a file, inside the repository, also
   after following symlinks. The tools a job needs are checked against the
   merged result, so a missing pin still fails.
-- **It makes plans stale.** `deployments.sh` adds the file to every
-  deployment's preflight paths, whatever the caller passes: another SDK can
+- **It makes plans stale,** whatever `preflight-paths` says: another SDK can
   build another dacpac, and another SqlPackage can plan differently.
+  `deployments.sh` adds the file to every deployment's paths, and the apply's
+  stale-plan check adds it again, for callers of `sqlproject-deploy.yaml` or
+  `sqlproject/apply` alone.
 - **The base-commit build** uses the base's own copy, or the project's own
-  config when the base has none. It is never built with the pull request's
-  copy, nor with a `dotnet` nobody pinned: then the scripts count as changed.
+  config when the base has none, and never the pull request's copy. If
+  neither pins `dotnet`, the scripts count as changed.
+- **A `dotnet` pin installs an SDK; it doesn't select it.** mise keeps every
+  SDK in one folder, and without a `global.json` `dotnet` runs the highest
+  one there. So a pinned SDK may not be the one that runs on a runner that
+  keeps mise's data, or in the base-commit build when the pull request's is
+  higher. That was so before `mise-config`, and still is: an exact SDK needs
+  a `global.json`.
 - **SQL projects only.** The shared scripts support every area, but the
   others get the input when someone needs it. No default versions ship with
   the workflow: callers keep owning their pins.

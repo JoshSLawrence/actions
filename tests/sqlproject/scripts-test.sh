@@ -182,10 +182,14 @@ case "$1" in
 esac
 STUB
 
-# Records the comment body the PR comment script posts
+# Records the comment body the PR comment script posts, and compares the
+# target branch with the plan's commit: one new commit, changing STUB_CHANGED
 cat > "$STUBS/gh" << 'STUB'
 #!/usr/bin/env bash
 case "$*" in
+  *"/compare/"*)
+    jq -n --arg file "$STUB_CHANGED" '{status: "ahead", ahead_by: 1, behind_by: 0, files: [{filename: $file}]}'
+    ;;
   *"pulls/"*"--jq .head.sha"*) echo "abc1234def" ;;
   *"--paginate"*) ;;
   *"--input -"*) cat > "$STUB_LOG/gh-body.json" ;;
@@ -462,14 +466,15 @@ expect "deployments: sibling profiles are left out of the preflight paths" "!pro
 expect "deployments: so is every other profile in the folder" "!proj/ci/engine.publish.xml" "$(jq -r '.deployment[] | select(.name == "dev") | .preflight_paths | split("\n")[] | select(. == "!proj/ci/engine.publish.xml")' <<< "$matrix")"
 expect "deployments: the deployment's own profile comes last" "proj/deployments/dev.publish.xml" "$(jq -r '.deployment[] | select(.name == "dev") | .preflight_paths | split("\n") | last' <<< "$matrix")"
 
-# The stale-plan check reads those paths as rules (shared/scripts/apply-preflight.sh)
+# The stale-plan check reads those paths as rules, split on whitespace like
+# every list (shared/scripts/apply-preflight.sh)
 rules_for() {
   local entry rule
   local -a rules=()
   while IFS= read -r entry; do
     rule="$(path_entry_rule "$entry")"
     rules+=("$rule")
-  done < <(jq -r --arg n "$1" '.deployment[] | select(.name == $n) | .preflight_paths | split("\n")[]' <<< "$matrix")
+  done < <(list_items "$(jq -r --arg n "$1" '.deployment[] | select(.name == $n) | .preflight_paths' <<< "$matrix")")
   printf '%s\n' "${rules[@]}"
 }
 watched() {
@@ -1157,6 +1162,14 @@ an absolute path|${WORK}/outside.toml|${OUTSIDE}
 a symlink to outside the repository|database/outside.toml|${OUTSIDE}
 CASES
 
+TWO_LINES=$'database/mise.toml\ndatabase/Beta/mise.toml'
+for script in "$MISE_INSTALL" deployments.sh build.sh; do
+  expect_refused "$(basename "$script"): mise-config with a line break" \
+    "mise-config 'database/mise.toml database/Beta/mise.toml' has a line break. It names one file: write the path on one line, without a | block." \
+    "$script" "${SETUP[@]}" WORKING_DIR=database/Beta SHARED_MISE_CONFIG="$TWO_LINES" REQUIRED_TOOLS=dotnet \
+    DEPLOYMENTS='deployments/*.publish.xml' APPLY=false OUTPUT_DIR="$WORK/dacpac" WORK_DIR="$WORK/build-work"
+done
+
 # The scripts, with the shared config
 # Usage: shared <script> <project> [VAR=value ...]
 shared() {
@@ -1179,11 +1192,57 @@ expect "stale plan: mise-config counts whatever preflight-paths says" "true" "$(
 shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG=./database/link.toml
 matrix="$(output matrix)"
 expect "stale plan: a symlink and the file it leads to both count" "true true" "$(watched dev database/link.toml) $(watched dev database/mise.toml)"
-mkdir -p "shared tools"
-cp database/mise.toml "shared tools/mise.toml"
-shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG="shared tools/mise.toml"
-matrix="$(output matrix)"
-expect "stale plan: a path with a space counts" "true" "$(watched dev "shared tools/mise.toml")"
+
+# The apply's check adds the file itself, for callers without deployments.sh
+# Usage: stale <changed file> <preflight paths> [VAR=value ...]   (prints
+# true if a change to the file on the target branch makes the plan stale)
+stale() {
+  local file="$1" paths="$2"
+  shift 2
+  run ../../shared/scripts/apply-preflight.sh GH_TOKEN=x GITHUB_REPOSITORY=example/repo TARGET_BRANCH=main \
+    TARGET_SHA="$SHARED_COMMIT" STUB_CHANGED="$file" PREFLIGHT_PATHS="$paths" "$@"
+  if [ "$status" -eq 0 ]; then
+    echo false
+  elif grep -qF "Files this plan depends on changed on main since it was made (${file})" "$WORK/log"; then
+    echo true
+  else
+    cat "$WORK/log"
+  fi
+}
+CONFIG=SHARED_MISE_CONFIG=database/mise.toml
+expect "preflight: without mise-config, only the given paths count" "false true" \
+  "$(stale database/mise.toml database/Beta) $(stale database/Beta/x.sql database/Beta)"
+expect "preflight: an empty mise-config changes nothing" "false" "$(stale database/mise.toml database/Beta SHARED_MISE_CONFIG=)"
+expect "preflight: mise-config counts, and so do the given paths" "true true" \
+  "$(stale database/mise.toml database/Beta "$CONFIG") $(stale database/Beta/x.sql database/Beta "$CONFIG")"
+expect "preflight: ... but nothing else" "false" "$(stale mise.toml database/Beta "$CONFIG")"
+expect "preflight: a ! entry doesn't hide mise-config" "true" "$(stale database/mise.toml 'database/** !database/mise.toml' "$CONFIG")"
+expect "preflight: a symlink and the file it leads to both count" "true true" \
+  "$(stale database/link.toml database/Beta SHARED_MISE_CONFIG=database/link.toml) $(stale database/mise.toml database/Beta SHARED_MISE_CONFIG=database/link.toml)"
+expect_refused "preflight: a mise-config that doesn't exist" "mise-config 'database/tools.toml' doesn't exist" \
+  ../../shared/scripts/apply-preflight.sh GH_TOKEN=x GITHUB_REPOSITORY=example/repo TARGET_BRANCH=main \
+  TARGET_SHA="$SHARED_COMMIT" STUB_CHANGED=x PREFLIGHT_PATHS=database/Beta SHARED_MISE_CONFIG=database/tools.toml
+# Through sqlproject.yaml both add it: the list already has it
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}"
+paths="$(output matrix | jq -r '.deployment[] | select(.name == "dev") | .preflight_paths')"
+expect "preflight: added twice, mise-config, the project and its profile count" "true true true" \
+  "$(stale database/mise.toml "$paths" "$CONFIG") $(stale database/Alpha/x.sql "$paths" "$CONFIG") $(stale database/Alpha/deployments/dev.publish.xml "$paths" "$CONFIG")"
+expect "preflight: ... and another deployment's profile still doesn't" "false" "$(stale database/Alpha/deployments/prod.publish.xml "$paths" "$CONFIG")"
+
+# Names the list of paths would read as something else
+while IFS='|' read -r what config; do
+  mkdir -p "$(dirname "$config")"
+  cp database/mise.toml "$config"
+  shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG="$config"
+  matrix="$(output matrix)"
+  expect "stale plan: mise-config with $what counts" "true" "$(watched dev "$config")"
+  expect "preflight: so does it for the apply alone" "true" "$(stale "$config" database/Beta SHARED_MISE_CONFIG="$config")"
+done << CASES
+a space|shared tools/mise.toml
+a tab|shared$(printf '\t')tabs/mise.toml
+a leading !|!shared/mise.toml
+a leading #|#shared/mise.toml
+CASES
 run deployments.sh WORKING_DIR=database/Beta "${DEPLOYMENTS_ENV[@]}"
 matrix="$(output matrix)"
 run deployments.sh WORKING_DIR=database/Beta "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG=
@@ -1239,6 +1298,8 @@ for action in shared/setup sqlproject/deployments sqlproject/build sqlproject/pl
   expect "${action}: its script gets mise-config" "1" \
     "$(yq -o json '.' "$REPO_ROOT/$action/action.yaml" | jq --arg passed "$PASSED_ON" '[.runs.steps[] | select(.env.WORKING_DIR and .env.SHARED_MISE_CONFIG == $passed)] | length')"
 done
+expect "sqlproject/apply: so does its stale-plan check" "$PASSED_ON" \
+  "$(yq -o json '.' "$REPO_ROOT/sqlproject/apply/action.yaml" | jq -r '.runs.steps[] | select(.env.PREFLIGHT_PATHS) | .env.SHARED_MISE_CONFIG')"
 cd "$WORK"
 
 # --- shared/pr-comment: blocked-reason ----------------------------------------------------------------

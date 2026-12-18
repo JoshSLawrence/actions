@@ -45,7 +45,7 @@ repos:
         name: SQL project script tests
         entry: tests/sqlproject/scripts-test.sh
         language: system
-        files: ^(sqlproject/.*\.(sh|yaml)|\.github/workflows/sqlproject.*\.yaml|shared/scripts/(common|apply-preflight|mise-install|pr-comment)\.sh|tests/sqlproject/.*)$
+        files: ^(sqlproject/.*\.(sh|yaml)|\.github/workflows/sqlproject.*\.yaml|shared/scripts/(common|apply-preflight|mise-install|pr-comment)\.sh|shared/setup/action\.yaml|tests/sqlproject/.*)$
         pass_filenames: false
       - id: arm-script-tests
         name: Data Factory and Synapse script tests
