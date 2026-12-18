@@ -48,7 +48,8 @@ on:
       working-directory:
         description: >-
           The SQL project's folder (exactly one *.sqlproj), relative to the
-          repository root. It pins its own tools in a mise.toml.
+          repository root. It pins its own tools in a mise.toml, unless
+          mise-config pins them.
         type: string
         default: "."
       stack-name:
@@ -90,6 +91,15 @@ on:
         default: 30
       mise-version:
         description: "mise version to install (default: the setup action's pin)."
+        type: string
+        default: ""
+      mise-config:
+        description: >-
+          A mise config every project of this call shares (e.g.
+          database/mise.toml), relative to the repository root. The project
+          folder's own mise.toml, if any, is read too and wins tool by tool.
+          Nothing else is read: no other parent folder, no global config.
+          Default: only the project folder's own mise.toml.
         type: string
         default: ""
       # --- Deployment options ---------------------------------------------------
@@ -184,9 +194,9 @@ on:
       preflight-paths:
         description: >-
           Paths (or globs) every deployment's plan depends on (default: the working
-          directory; each deployment's own profile is added, and the other
-          profiles left out). A change to any on the target branch since the plan
-          makes it stale.
+          directory; each deployment's own profile and mise-config are added, and
+          the other profiles left out). A change to any on the target branch
+          since the plan makes it stale.
         type: string
         default: ""
       # --- Cloud auth -----------------------------------------------------------
@@ -328,12 +338,14 @@ jobs:
             yq
             ${{ inputs.target-dacpac == '' && env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
+          mise-config: ${{ inputs.mise-config }}
 
       - name: Plan
         id: plan
         uses: $/sqlproject/plan
         with:
           working-directory: ${{ inputs.working-directory }}
+          mise-config: ${{ inputs.mise-config }}
           dacpac-dir: ${{ runner.temp }}/sqlproject-dacpac
           profile: ${{ inputs.profile }}
           deployment: ${{ inputs.deployment }}
@@ -478,12 +490,14 @@ jobs:
             yq
             ${{ env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
+          mise-config: ${{ inputs.mise-config }}
 
       - name: Apply
         id: apply
         uses: $/sqlproject/apply
         with:
           working-directory: ${{ inputs.working-directory }}
+          mise-config: ${{ inputs.mise-config }}
           plan-dir: ${{ runner.temp }}/sqlproject-plan
           plan-sha256: ${{ needs.plan.outputs.plan-sha256 }}
           environment: ${{ inputs.apply-environment }}

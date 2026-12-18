@@ -86,6 +86,10 @@ inputs:
       sql-password.
     required: false
     default: none
+  mise-config:
+    description: The mise config the project shares with others, as given to shared/setup, relative to the repository root.
+    required: false
+    default: ""
   plan-dir:
     description: "Directory for the plan (default: $RUNNER_TEMP/sqlproject-plan) -- the plan artifact."
     required: false
@@ -152,6 +156,7 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../scripts/plan.sh"'
       env:
         WORKING_DIR: ${{ inputs.working-directory }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
         DACPAC_DIR: ${{ inputs.dacpac-dir }}
         PROFILE: ${{ inputs.profile }}
         PLAN_DIR: ${{ inputs.plan-dir || format('{0}/sqlproject-plan', runner.temp) }}

@@ -41,7 +41,7 @@ inputs:
       Repository paths the plan depends on, space- or newline-separated: a
       change to any of them on the target branch since the plan makes it
       stale; an entry starting with ! excludes what it matches. Default: the
-      working directory.
+      working directory, and mise-config if set.
     required: false
     default: ""
   sql-user:
@@ -50,6 +50,10 @@ inputs:
     default: ""
   sql-password:
     description: SQL authentication -- the login's password (pass a secret).
+    required: false
+    default: ""
+  mise-config:
+    description: The mise config the project shares with others, as given to shared/setup, relative to the repository root.
     required: false
     default: ""
   github-token:
@@ -73,7 +77,12 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../../shared/scripts/apply-preflight.sh"'
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        PREFLIGHT_PATHS: ${{ inputs.preflight-paths || inputs.working-directory }}
+        PREFLIGHT_PATHS: >-
+          ${{
+            inputs.preflight-paths ||
+            inputs.mise-config != '' && format('{0} {1}', inputs.working-directory, inputs.mise-config) ||
+            inputs.working-directory
+          }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}
@@ -84,6 +93,7 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../scripts/apply.sh"'
       env:
         WORKING_DIR: ${{ inputs.working-directory }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
         PLAN_DIR: ${{ inputs.plan-dir || format('{0}/sqlproject-plan', runner.temp) }}
         PLAN_SHA256: ${{ inputs.plan-sha256 }}
         WORK_DIR: ${{ runner.temp }}/sqlproject-apply-work

@@ -30,6 +30,10 @@
 #                        APPLY_ENVIRONMENT
 #   TARGET_DACPAC      - plan against this dacpac instead of the database
 #                        (needs APPLY=false)
+#   SHARED_MISE_CONFIG - a mise config the project shares with others,
+#                        relative to the repository root (default: none, so
+#                        the project needs its own). Added to every
+#                        deployment's preflight paths.
 #
 # Outputs:
 #   matrix       - {"deployment": [{name, profile, variables,
@@ -71,6 +75,10 @@ if [ ! -d "$dir" ]; then
   log_error "working-directory '${dir}' doesn't exist. It's relative to the repository root."
   exit 1
 fi
+shared_config="$(shared_mise_config_path)" || {
+  log_error "$shared_config"
+  exit 1
+}
 
 # --- The project ------------------------------------------------------------
 projects=("$dir"/*.sqlproj)
@@ -79,8 +87,8 @@ if [ ! -f "${projects[0]}" ]; then
 elif [ ${#projects[@]} -gt 1 ]; then
   problem "More than one SQL project in ${dir}: $(printf '%s ' "${projects[@]##*/}")Put one SQL project per folder."
 fi
-if [ ! -f "$dir/mise.toml" ] && [ ! -f "$dir/.mise.toml" ]; then
-  problem "No mise.toml in ${dir}. The project pins its own tools: run 'mise use dotnet@<version> \"dotnet:microsoft.sqlpackage@<version>\" yq@<version> azure-cli@<version> uv@<version>' there."
+if [ -z "$shared_config" ] && [ ! -f "$dir/mise.toml" ] && [ ! -f "$dir/.mise.toml" ]; then
+  problem "No mise config for ${dir}: it has no mise.toml, and mise-config isn't set. Add a mise.toml there, or set mise-config to a file your projects share."
 fi
 
 # --- Inputs -----------------------------------------------------------------
@@ -159,6 +167,15 @@ while IFS= read -r file; do
   all_profiles+=("$file")
 done < <(cd "$dir" && find . \( -name .git -o -name bin -o -name obj \) -prune -o -type f -name '*.publish.xml' -print | sed 's|^\./||' | LC_ALL=C sort)
 
+# What else every plan depends on: the shared mise config, under the name
+# given and, when that's a symlink, the file it leads to. The list splits on
+# whitespace and reads a leading ! as an exclusion, so ? stands in for both.
+shared_preflight=""
+if [ -n "$shared_config" ]; then
+  shared_preflight="$(printf '%s\n' "$(normalize_path "$SHARED_MISE_CONFIG")" "${shared_config#"$(pwd -P)"/}" | LC_ALL=C sort -u)"
+  shared_preflight="$(tr ' \t!' '???' <<< "$shared_preflight")"
+fi
+
 deployment_list="[]"
 declare -A seen=()
 while IFS= read -r file; do
@@ -175,14 +192,14 @@ while IFS= read -r file; do
   fi
   seen["$name"]="$file"
 
-  # The profile itself, read with the project's own yq (mise scopes to the
-  # folder it runs in)
-  if profile_json="$(cd "$dir" && scope_mise_to_module && sql_profile_json "$file")"; then
+  # The profile itself, read with the project's yq (mise scopes to the folder
+  # it runs in)
+  if profile_json="$(cd "$dir" && scope_mise_to_module "$shared_config" && sql_profile_json "$file")"; then
     while IFS= read -r line; do
       [ -n "$line" ] && problem "$line"
     done < <(sql_profile_problems "$profile_json" "${dir}/${file}")
   else
-    problem "Couldn't read ${dir}/${file} as XML. Check it is well-formed (open it in VS Code, or run 'xmllint ${dir}/${file}'), and that yq is pinned in ${dir}/mise.toml."
+    problem "Couldn't read ${dir}/${file} as XML. Check it is well-formed (open it in VS Code, or run 'xmllint ${dir}/${file}'), and that yq is pinned in ${dir}/mise.toml${SHARED_MISE_CONFIG:+ or ${SHARED_MISE_CONFIG}}."
   fi
 
   variables="${VARIABLES:-}"
@@ -193,7 +210,8 @@ while IFS= read -r file; do
   apply_environment="${apply_environment//"{deployment}"/$name}"
 
   # What a change to makes this plan stale: the call's paths, less the other
-  # profiles, plus this one (last, so it always counts)
+  # profiles, plus the shared mise config and this profile (last, so they
+  # always count)
   preflight="$(list_items "$PREFLIGHT_PATHS")"
   for other in "${all_profiles[@]+"${all_profiles[@]}"}"; do
     [ "$other" = "$file" ] && continue
@@ -201,7 +219,7 @@ while IFS= read -r file; do
       preflight="$(printf '%s\n!%s' "$preflight" "$other_path")"
     fi
   done
-  preflight="$(printf '%s\n%s' "$preflight" "$(normalize_path "${dir}/${file}")" | sed '/^$/d')"
+  preflight="$(printf '%s\n%s\n%s' "$preflight" "$shared_preflight" "$(normalize_path "${dir}/${file}")" | sed '/^$/d')"
 
   deployment_list="$(jq -c --arg name "$name" --arg profile "$file" --arg variables "$variables" \
     --arg plan_environment "$plan_environment" --arg apply_environment "$apply_environment" \

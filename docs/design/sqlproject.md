@@ -1,6 +1,6 @@
 # Design: SQL database projects
 
-- **Status:** approved (revision 4: SQL authentication), 2026-12-03
+- **Status:** approved (revision 5: a shared mise config), 2026-12-18
 - **Ships as:** `v0.5.0`
 
 ## Summary
@@ -38,7 +38,7 @@ this document records the decisions and why.
 | Possible data loss | `DataIssue` alerts block the plan unless `allow-data-loss` is on; then Publish uses `BlockOnPossibleDataLoss=False`. |
 | Missing database | Fails the plan unless `create-database` is on (default off); then the plan says it creates the database, and Publish does. |
 | Auth | `azure/login` (OIDC), then `az account get-access-token --resource https://database.windows.net/`, passed as `/AccessToken` inside a mode-600 response file, never on a command line. Or SQL authentication (added in `v0.12.0`): the `sql-user` input and `sql-password` secret, with an `apply-sql-user` / `apply-sql-password` pair for the apply, passed the same way. |
-| Tools | Pinned in the project folder's `mise.toml`: `dotnet`, `"dotnet:microsoft.sqlpackage"` (mise's dotnet backend), `yq`, plus `azure-cli` and `uv` for online plans. |
+| Tools | Pinned in the project folder's `mise.toml`: `dotnet`, `"dotnet:microsoft.sqlpackage"` (mise's dotnet backend), `yq`, plus `azure-cli` and `uv` for online plans. Or in one file the call's projects share, named by `mise-config` (added in `v0.13.0`); a project's own file wins tool by tool. |
 | Triggers | `pull_request` and `workflow_dispatch`; `push` to the default branch only with `apply-from-pr: false`. |
 | Drift detection | Deferred. Every PR plan already shows drift (the kept list), and the apply refuses if the database changed after the plan. |
 
@@ -62,7 +62,8 @@ later is an informed, reviewed one-line change.
   head, and none of `preflight-paths` changed on the target branch since the
   plan. A deployment's paths leave out the other profiles of the project (a
   sibling deployment's profile changing does not make this plan stale, as
-  OpenTofu leaves out sibling var files) and always include its own. The
+  OpenTofu leaves out sibling var files) and always include its own, and the
+  shared mise config. The
   live re-check: the database still yields the same report. This is
   SqlPackage's equivalent of OpenTofu's stale saved plan.
 - **No changes, no approval.** `has-changes` false skips the apply job.
@@ -136,6 +137,39 @@ or on premises).
   used to, and no longer does.
 - **`id-token: write` stays requested:** a reusable workflow's job
   permissions can't depend on an input, so callers grant it either way.
+
+## A shared mise config
+
+Added in `v0.13.0`: dozens of projects in one repository meant dozens of
+equal `mise.toml` files, and a version bump was an edit to each.
+
+- **One named file, opt-in.** `mise-config` names it, relative to the
+  repository root. There is no lookup up the tree: it would turn a forgotten
+  file into a silent fallback to the repository root's developer tools, in
+  jobs that hold database credentials; it would change the default; and a
+  caller that picks which projects to plan would have to repeat the same walk
+  to know which file to watch.
+- **The project's own config still counts** and wins tool by tool. That is
+  how mise layers a parent folder's config locally, and it lets one project
+  change one tool.
+- **How:** the file goes into mise's global-config slot, which
+  `scope_mise_to_module` otherwise points at a path that doesn't exist. The
+  ceiling stays at the project's parent, so nothing else is read. The global
+  config root is set to the file's folder, so `{{config_root}}` and relative
+  paths in its `[env]` mean what they mean locally, not the home directory.
+- **Checked by us.** mise ignores a missing global config without a word, so
+  the scripts check the path themselves: a file, inside the repository, also
+  after following symlinks. The tools a job needs are checked against the
+  merged result, so a missing pin still fails.
+- **It makes plans stale.** `deployments.sh` adds the file to every
+  deployment's preflight paths, whatever the caller passes: another SDK can
+  build another dacpac, and another SqlPackage can plan differently.
+- **The base-commit build** uses the base's own copy, or the project's own
+  config when the base has none. It is never built with the pull request's
+  copy, nor with a `dotnet` nobody pinned: then the scripts count as changed.
+- **SQL projects only.** The shared scripts support every area, but the
+  others get the input when someone needs it. No default versions ship with
+  the workflow: callers keep owning their pins.
 
 ## Deployment scripts
 
@@ -219,14 +253,16 @@ they are easy to get wrong:
 - `tests/sqlproject/scripts-test.sh` (pre-commit and CI Lint): offline, with
   stubs for mise, dotnet, sqlpackage, az and gh, canned reports and scripts
   in `tests/sqlproject/fixtures/`, and throwaway Git repositories for the
-  deployment-scripts comparison.
+  deployment-scripts comparison. The real mise says which pins it reads with
+  and without `mise-config`; nothing is installed.
 - `tests/sqlproject/engine-test.sh` (CI job "SQL project engine"): the real
   scripts against a SQL Server container, with SQL authentication as the
   workflow passes it, and the container's self-signed certificate trusted
   by the profile.
 - CI end-to-end calls: "E2E sqlproject" (additive) and "E2E sqlproject
   truth", planning the fixture offline against `ci/baseline.dacpac`
-  (`tests/sqlproject/make-baseline.sh` rebuilds it).
+  (`tests/sqlproject/make-baseline.sh` rebuilds it), and "E2E sqlproject
+  shared config", the same for a project without a `mise.toml`.
 - Not feasible without Azure: OIDC sign-in, the token, private endpoints.
 
 ## Alternatives not taken

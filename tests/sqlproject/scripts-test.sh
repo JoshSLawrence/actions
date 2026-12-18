@@ -8,11 +8,13 @@
 # mode, summaries, data loss, offline plans), how SqlPackage is run with a
 # secret (a response file: never on a command line, never in a log or the
 # plan), the apply (apply.sh: every refusal, and that it publishes with the
-# plan's own arguments), and two shared pieces the area depends on: the PR
-# comment's blocked-reason and the stale-plan check's sibling profiles. The
-# real SqlPackage is covered by engine-test.sh. Run by pre-commit and CI.
-# Needs git, jq, yq (the repository's pinned one, when mise is installed),
-# zip and unzip.
+# plan's own arguments), the shared mise config (mise-config: which pins the
+# real mise reads with it and without it, the errors, the stale-plan paths,
+# the base commit's, and that every step of the workflows passes it on), and
+# two shared pieces the area depends on: the PR comment's blocked-reason and
+# the stale-plan check's sibling profiles. The real SqlPackage is covered by
+# engine-test.sh. Run by pre-commit and CI. Needs git, jq, mise, yq (the
+# repository's pinned one), zip and unzip.
 #
 
 set -euo pipefail
@@ -44,6 +46,11 @@ if command_exists mise && yq_path="$(cd "$REPO_ROOT" && mise which yq 2> /dev/nu
   PATH="$(dirname "$yq_path"):$PATH"
 fi
 require_tool yq
+# The mise-config cases ask the real mise which pins it reads; it installs
+# nothing
+require_tool mise
+REAL_MISE="$(command -v mise)"
+export REAL_MISE
 require_tool zip
 require_tool unzip
 
@@ -56,7 +63,8 @@ cases=0
 #
 # First on PATH, so the scripts' `mise exec -- <tool>` runs them. mise itself
 # dispatches to a stub of the tool when there is one, else to the real one
-# (yq), and records the global mise config each tool ran with.
+# (yq), and records the shared config each tool ran with. With
+# STUB_REAL_MISE, the real mise says what is pinned.
 
 STUBS="$WORK/stubs"
 STUB_LOG="$WORK/stub-log"
@@ -78,6 +86,7 @@ case "${1:-}" in
     PATH="${PATH#"$STUBS":}" exec "$tool" "$@"
     ;;
   current)
+    [ -z "${STUB_REAL_MISE:-}" ] || exec "$REAL_MISE" "$@"
     case " ${MISE_PINNED:-dotnet dotnet:microsoft.sqlpackage yq azure-cli} " in
       *" $2 "*) echo "1.0.0" ;;
     esac
@@ -1011,6 +1020,226 @@ apply PLAN_SHA256=
 expect_log "apply: another service's plan is refused" "isn't a SQL project plan"
 plan
 expect_refused "apply: the tools must be pinned" "azure-cli isn't pinned" apply.sh WORKING_DIR=proj PLAN_DIR="$PLAN" PLAN_SHA256="$(output plan-sha256)" WORK_DIR="$WORK/apply-work" MISE_PINNED="dotnet dotnet:microsoft.sqlpackage yq"
+
+# --- mise-config: one mise config for many projects --------------------------------------------
+
+# A repository whose root pins developer tools, with the config its projects
+# share in database/:
+#   mise.toml                  node
+#   database/mise.toml         dotnet, yq and an [env]
+#   database/Alpha/            no mise.toml
+#   database/Beta/mise.toml    dotnet, another version
+#   database/Gamma/mise.toml   dotnet and yq
+# and a home directory whose global mise config pins deno. Versions are exact
+# and never installed: mise only says what is pinned, offline, with its own
+# directories so it leaves nothing on this machine.
+mkdir -p "$WORK/mise-home/.config/mise"
+MISE_HOME="$(cd "$WORK/mise-home" && pwd -P)"
+printf '[tools]\ndeno = "2.1.0"\n' > "$MISE_HOME/.config/mise/config.toml"
+MISE_ENV_VARS=(
+  HOME="$MISE_HOME" MISE_CONFIG_DIR="$MISE_HOME/.config/mise"
+  MISE_DATA_DIR="$MISE_HOME/data" MISE_STATE_DIR="$MISE_HOME/state" MISE_CACHE_DIR="$MISE_HOME/cache" MISE_OFFLINE=1
+)
+make_repo
+REPO="$(pwd -P)"
+for project in Alpha Beta Gamma; do
+  make_project "database/$project" scripts
+done
+rm database/Alpha/mise.toml
+printf '[tools]\nnode = "22.0.0"\n' > mise.toml
+cat > database/mise.toml << 'TOML'
+[env]
+CONFIG_ROOT = "{{config_root}}"
+
+[tools]
+dotnet = "10.0.401"
+yq = "4.53.6"
+TOML
+printf '[tools]\ndotnet = "10.0.403"\n' > database/Beta/mise.toml
+printf '[tools]\ndotnet = "9.0.100"\nyq = "4.44.1"\n' > database/Gamma/mise.toml
+git add -A
+git commit -qm "a shared mise config"
+SHARED_COMMIT="$(git rev-parse HEAD)"
+
+# Runs a command in WORKING_DIR, scoped as every script does (cd_working_dir)
+cat > "$WORK/in-project" << SCRIPT
+#!/usr/bin/env bash
+set -euo pipefail
+source "$REPO_ROOT/shared/scripts/common.sh"
+cd_working_dir > /dev/null
+exec "\$@"
+SCRIPT
+chmod +x "$WORK/in-project"
+# Usage: in_project <project> <SHARED_MISE_CONFIG> <command>...
+in_project() {
+  local project="$1" config="$2"
+  shift 2
+  env "${MISE_ENV_VARS[@]}" WORKING_DIR="database/$project" SHARED_MISE_CONFIG="$config" "$WORK/in-project" "$@"
+}
+# mise's JSON list of pinned tools (stdin), as "dotnet=10.0.401 yq=4.53.6"
+pin_list() {
+  jq -r 'to_entries | map("\(.key)=\(.value[0].requested_version)") | sort | join(" ")'
+}
+# What the real mise pins for a project. Usage: pins <project> <SHARED_MISE_CONFIG>
+pins() {
+  in_project "$1" "$2" "$REAL_MISE" ls --current --json 2> "$WORK/log" | pin_list
+}
+
+expect "mise-config: (unscoped, mise reads the root's and the global config too)" "deno=2.1.0 dotnet=10.0.401 node=22.0.0 yq=4.53.6" \
+  "$( (cd database/Alpha && env "${MISE_ENV_VARS[@]}" MISE_TRUSTED_CONFIG_PATHS="$REPO" "$REAL_MISE" ls --current --json) 2> "$WORK/log" | pin_list)"
+expect "mise-config: empty, only the project's own pins count" "dotnet=10.0.403" "$(pins Beta "")"
+expect "mise-config: empty, a project without a config gets nothing from its parents" "" "$(pins Alpha "")"
+expect "mise-config: the shared file alone, not the root's or the global config" "dotnet=10.0.401 yq=4.53.6" "$(pins Alpha database/mise.toml)"
+expect "mise-config: a project overrides one tool and keeps the rest" "dotnet=10.0.403 yq=4.53.6" "$(pins Beta database/mise.toml)"
+expect "mise-config: a project overrides every tool" "dotnet=9.0.100 yq=4.44.1" "$(pins Gamma database/mise.toml)"
+expect "mise-config: a path is normalized" "dotnet=10.0.401 yq=4.53.6" "$(pins Alpha ./database/../database/mise.toml)"
+mkdir -p .github
+cp database/mise.toml .github/sql-tools.toml
+expect "mise-config: a file that isn't in a parent folder, under another name" "dotnet=10.0.401 yq=4.53.6" "$(pins Alpha .github/sql-tools.toml)"
+expect "mise-config: config_root in the file is its own folder, as it is locally" "$REPO/database" \
+  "$(in_project Alpha database/mise.toml "$REAL_MISE" env --json 2> "$WORK/log" | jq -r .CONFIG_ROOT)"
+
+# Empty is exactly what it was before the input existed
+scope_env() {
+  in_project Beta "$1" env | grep -E '^MISE_(CEILING|TRUSTED|CONFIG|GLOBAL|SYSTEM)' | LC_ALL=C sort
+}
+expect "mise-config: empty leaves the scoping as it was" "MISE_CEILING_PATHS=$REPO/database
+MISE_CONFIG_DIR=/nonexistent/actions-mise
+MISE_GLOBAL_CONFIG_FILE=/nonexistent/actions-mise/config.toml
+MISE_SYSTEM_CONFIG_DIR=/nonexistent/actions-mise
+MISE_SYSTEM_CONFIG_FILE=/nonexistent/actions-mise/config.toml
+MISE_TRUSTED_CONFIG_PATHS=$REPO/database/Beta" "$(scope_env "")"
+expect "mise-config: set, only the global config's slot and the trust change" "MISE_CEILING_PATHS=$REPO/database
+MISE_CONFIG_DIR=/nonexistent/actions-mise
+MISE_GLOBAL_CONFIG_FILE=$REPO/database/mise.toml
+MISE_GLOBAL_CONFIG_ROOT=$REPO/database
+MISE_SYSTEM_CONFIG_DIR=/nonexistent/actions-mise
+MISE_SYSTEM_CONFIG_FILE=/nonexistent/actions-mise/config.toml
+MISE_TRUSTED_CONFIG_PATHS=$REPO/database/Beta:$REPO/database/mise.toml" "$(scope_env database/mise.toml)"
+
+# mise-install.sh, with the real mise saying what is pinned
+MISE_INSTALL=../../shared/scripts/mise-install.sh
+SETUP=("${MISE_ENV_VARS[@]}" STUB_REAL_MISE=1 INSTALL=false)
+run "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Alpha SHARED_MISE_CONFIG=database/mise.toml REQUIRED_TOOLS="dotnet yq"
+expect "setup: a project without a mise.toml passes with mise-config" "0" "$status"
+expect_refused "setup: ... and is refused without it" "No mise config in database/Alpha. Every root module, factory or workspace folder pins its own tools" \
+  "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Alpha REQUIRED_TOOLS=dotnet
+expect_refused "setup: a tool neither file pins" \
+  "database/Alpha's tools don't pin: azure-cli (read database/Alpha/mise.toml, then database/mise.toml). Add it to either, e.g. 'mise use --path database/mise.toml azure-cli@<version>'. Nothing else is read." \
+  "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Alpha SHARED_MISE_CONFIG=database/mise.toml REQUIRED_TOOLS="dotnet yq azure-cli"
+expect_refused "setup: a tool only the root pins isn't pinned" "don't pin: node" \
+  "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Alpha SHARED_MISE_CONFIG=database/mise.toml REQUIRED_TOOLS="dotnet node"
+expect_refused "setup: nor is one only the global config pins" "don't pin: deno" \
+  "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Alpha SHARED_MISE_CONFIG=database/mise.toml REQUIRED_TOOLS="dotnet deno"
+expect_refused "setup: without mise-config, the message is the old one" "database/Beta's mise config doesn't pin: yq." \
+  "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Beta REQUIRED_TOOLS="dotnet yq"
+
+# What mise-config may name: checked first by setup, then by every script
+echo '[tools]' > "$WORK/outside.toml"
+ln -s "$WORK/outside.toml" database/outside.toml
+ln -s mise.toml database/link.toml
+ln -s nowhere.toml database/broken.toml
+OUTSIDE="climbs out of the repository. Use a path relative to the repository root."
+MISSING="doesn't exist. It's relative to the repository root. Create it (e.g. 'mise use --path"
+while IFS='|' read -r what config message; do
+  expect_refused "setup: mise-config, $what" "mise-config '${config}' ${message}" \
+    "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Beta SHARED_MISE_CONFIG="$config" REQUIRED_TOOLS=dotnet
+  expect_refused "deployments: mise-config, $what" "mise-config '${config}' ${message}" \
+    deployments.sh WORKING_DIR=database/Beta SHARED_MISE_CONFIG="$config" DEPLOYMENTS='deployments/*.publish.xml' APPLY=false
+  expect_refused "build: mise-config, $what" "mise-config '${config}' ${message}" \
+    build.sh WORKING_DIR=database/Beta SHARED_MISE_CONFIG="$config" OUTPUT_DIR="$WORK/dacpac" WORK_DIR="$WORK/build-work"
+done << CASES
+a missing file|database/tools.toml|${MISSING} database/tools.toml dotnet@<version>'), or clear mise-config to use only each project's own mise.toml.
+a broken symlink|database/broken.toml|${MISSING} database/broken.toml
+a folder|database|is a folder. Name the file, e.g. database/mise.toml.
+outside the repository|../outside.toml|${OUTSIDE}
+an absolute path|${WORK}/outside.toml|${OUTSIDE}
+a symlink to outside the repository|database/outside.toml|${OUTSIDE}
+CASES
+
+# The scripts, with the shared config
+# Usage: shared <script> <project> [VAR=value ...]
+shared() {
+  local script="$1" project="$2"
+  shift 2
+  run "$script" WORKING_DIR="database/$project" SHARED_MISE_CONFIG=database/mise.toml "$@"
+}
+DEPLOYMENTS_ENV=(DEPLOYMENTS='deployments/*.publish.xml' APPLY_ENVIRONMENT='{deployment}')
+expect_refused "deployments: no mise config at all" \
+  "No mise config for database/Alpha: it has no mise.toml, and mise-config isn't set. Add a mise.toml there, or set mise-config to a file your projects share." \
+  deployments.sh WORKING_DIR=database/Alpha "${DEPLOYMENTS_ENV[@]}"
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}"
+expect "deployments: a project without a mise.toml passes with mise-config" "0" "$status"
+matrix="$(output matrix)"
+expect "stale plan: mise-config counts, for every deployment" "true true" "$(watched dev database/mise.toml) $(watched prod database/mise.toml)"
+expect "stale plan: ... the root's mise.toml doesn't" "false" "$(watched dev mise.toml)"
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" PREFLIGHT_PATHS='database/Alpha !database/mise.toml'
+matrix="$(output matrix)"
+expect "stale plan: mise-config counts whatever preflight-paths says" "true" "$(watched dev database/mise.toml)"
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG=./database/link.toml
+matrix="$(output matrix)"
+expect "stale plan: a symlink and the file it leads to both count" "true true" "$(watched dev database/link.toml) $(watched dev database/mise.toml)"
+mkdir -p "shared tools"
+cp database/mise.toml "shared tools/mise.toml"
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG="shared tools/mise.toml"
+matrix="$(output matrix)"
+expect "stale plan: a path with a space counts" "true" "$(watched dev "shared tools/mise.toml")"
+run deployments.sh WORKING_DIR=database/Beta "${DEPLOYMENTS_ENV[@]}"
+matrix="$(output matrix)"
+run deployments.sh WORKING_DIR=database/Beta "${DEPLOYMENTS_ENV[@]}" SHARED_MISE_CONFIG=
+expect "deployments: an empty mise-config changes nothing" "$matrix" "$(output matrix)"
+expect "stale plan: ... so only the project's own files count" "false true" "$(watched dev database/mise.toml) $(watched dev database/Beta/mise.toml)"
+
+# Every tool, in every job, runs with the config setup installed from
+reset_stub_log
+shared deployments.sh Alpha "${DEPLOYMENTS_ENV[@]}"
+shared build.sh Alpha OUTPUT_DIR="$WORK/dacpac-shared" WORK_DIR="$WORK/build-work"
+expect "mise-config: the build passes" "0" "$status"
+shared plan.sh Alpha DACPAC_DIR="$WORK/dacpac-shared" PROFILE=deployments/dev.publish.xml PLAN_DIR="$PLAN" WORK_DIR="$WORK/plan-work"
+expect "mise-config: the plan passes" "0" "$status"
+shared apply.sh Alpha PLAN_DIR="$PLAN" PLAN_SHA256="$(output plan-sha256)" WORK_DIR="$WORK/apply-work"
+expect "mise-config: the apply passes" "0" "$status"
+expect "mise-config: ... and publishes" "1" "$(calls_of Publish)"
+expect "mise-config: every tool ran with the shared config" "$REPO/database/mise.toml" "$(sort -u "$STUB_LOG/mise.log")"
+expect_refused "build: a tool neither file pins says where to add it" \
+  "dotnet isn't pinned for database/Alpha. Add it to database/Alpha/mise.toml or database/mise.toml, e.g. 'mise use --path database/mise.toml dotnet@<version>'. Nothing else is read." \
+  build.sh WORKING_DIR=database/Alpha SHARED_MISE_CONFIG=database/mise.toml OUTPUT_DIR="$WORK/dacpac" WORK_DIR="$WORK/build-work" MISE_PINNED=yq
+
+# The base commit is built with its own copy of the shared config
+# Usage: compare <project> <base commit>
+compare() {
+  reset_stub_log
+  shared build.sh "$1" OUTPUT_DIR="$WORK/dacpac" WORK_DIR="$WORK/build-work" SCRIPTS_BASE="$2" "${MISE_ENV_VARS[@]}" STUB_REAL_MISE=1
+}
+compare Alpha "$SHARED_COMMIT"
+expect "base commit: with the shared config there, the scripts compare" "false" "$(output deployment-scripts-changed)"
+expect "base commit: ... and it's the base's own copy" "true" "$(grep -q '/build-work/base-tree/database/mise.toml$' "$STUB_LOG/mise.log" && echo true)"
+git rm -q --cached database/mise.toml
+git commit -qm "no shared config yet"
+compare Beta "$(git rev-parse HEAD)"
+expect "base commit: without the shared config, the project's own is used" "false" "$(output deployment-scripts-changed)"
+expect "base commit: ... not the pull request's copy" "/nonexistent/actions-mise/config.toml" "$(tail -1 "$STUB_LOG/mise.log")"
+compare Alpha "$(git rev-parse HEAD)"
+expect "base commit: with neither, the build still passes" "0" "$status"
+expect "base commit: ... and the scripts count as changed" "true" "$(output deployment-scripts-changed)"
+expect_log "base commit: ... with a warning" "didn't build, so the deployment scripts count as changed"
+
+# A step that forgot to pass mise-config on would install or run other tools,
+# and CI's calls never reach the apply. Prints the steps that did.
+# Usage: steps_without_config <workflow>
+PASSED_ON="\${{ inputs.mise-config }}"
+steps_without_config() {
+  yq -o json '.' "$REPO_ROOT/.github/workflows/$1" | jq -r --arg passed "$PASSED_ON" '
+    .jobs[].steps[]? | select((.uses // "") | test("^\\$/(shared/setup|sqlproject/[a-z]+)$"))
+    | select(.with["mise-config"] != $passed) | .name'
+}
+expect "sqlproject.yaml: every step that uses tools gets mise-config" "" "$(steps_without_config sqlproject.yaml)"
+expect "sqlproject-deploy.yaml: so does every one of its steps" "" "$(steps_without_config sqlproject-deploy.yaml)"
+for action in shared/setup sqlproject/deployments sqlproject/build sqlproject/plan sqlproject/apply; do
+  expect "${action}: its script gets mise-config" "1" \
+    "$(yq -o json '.' "$REPO_ROOT/$action/action.yaml" | jq --arg passed "$PASSED_ON" '[.runs.steps[] | select(.env.WORKING_DIR and .env.SHARED_MISE_CONFIG == $passed)] | length')"
+done
+cd "$WORK"
 
 # --- shared/pr-comment: blocked-reason ----------------------------------------------------------------
 

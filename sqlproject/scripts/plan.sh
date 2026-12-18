@@ -12,9 +12,11 @@
 #     sqlproject/scripts/plan.sh
 #
 # Environment variables:
-#   WORKING_DIR        - the SQL project's folder, with its own mise.toml
-#                        (required); PROFILE and TARGET_DACPAC are relative
-#                        to it
+#   WORKING_DIR        - the SQL project's folder (required); PROFILE and
+#                        TARGET_DACPAC are relative to it. Its mise.toml pins
+#                        the tools, or SHARED_MISE_CONFIG does
+#   SHARED_MISE_CONFIG - a mise config the project shares with others,
+#                        relative to the repository root (default: none)
 #   DACPAC_DIR         - sqlproject/build's dacpac-dir (required)
 #   PROFILE            - the deployment's publish profile (required)
 #   DEPLOYMENT         - the deployment's name, for the summary

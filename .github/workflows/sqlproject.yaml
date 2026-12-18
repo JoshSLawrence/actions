@@ -22,7 +22,9 @@
 # Tools: every job that runs one installs exactly what the project folder's
 # own mise.toml pins (dotnet to build; dotnet:microsoft.sqlpackage and yq to
 # plan and publish; azure-cli, with uv, for the Entra token, not needed with
-# SQL authentication) -- nothing from the repository root.
+# SQL authentication) -- nothing from the repository root. mise-config names
+# one mise config for the call's projects to share instead: each project's own
+# mise.toml, if any, is then layered over it.
 #
 # Sign-in: Entra ID via OIDC, or SQL authentication when sql-user or the
 # sql-password secret is set (apply-sql-user and apply-sql-password give the
@@ -62,7 +64,8 @@ on:
       working-directory:
         description: >-
           The SQL project's folder (exactly one *.sqlproj), relative to the
-          repository root. It pins its own tools in a mise.toml.
+          repository root. It pins its own tools in a mise.toml, unless
+          mise-config pins them.
         type: string
         default: "."
       stack-name:
@@ -96,6 +99,15 @@ on:
         default: 30
       mise-version:
         description: "mise version to install (default: the setup action's pin)."
+        type: string
+        default: ""
+      mise-config:
+        description: >-
+          A mise config every project of this call shares (e.g.
+          database/mise.toml), relative to the repository root. The project
+          folder's own mise.toml, if any, is read too and wins tool by tool.
+          Nothing else is read: no other parent folder, no global config.
+          Default: only the project folder's own mise.toml.
         type: string
         default: ""
       max-parallel:
@@ -203,9 +215,9 @@ on:
       preflight-paths:
         description: >-
           Paths (or globs) every deployment's plan depends on (default: the working
-          directory; each deployment's own profile is added, and the other
-          profiles left out). A change to any on the target branch since the plan
-          makes it stale.
+          directory; each deployment's own profile and mise-config are added, and
+          the other profiles left out). A change to any on the target branch
+          since the plan makes it stale.
         type: string
         default: ""
       # --- Cloud auth -----------------------------------------------------------
@@ -293,12 +305,14 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           required-tools: dotnet
           mise-version: ${{ inputs.mise-version }}
+          mise-config: ${{ inputs.mise-config }}
 
       - name: Build
         id: build
         uses: $/sqlproject/build
         with:
           working-directory: ${{ inputs.working-directory }}
+          mise-config: ${{ inputs.mise-config }}
           stack-name: ${{ inputs.stack-name }}
           deployment-scripts: ${{ inputs.deployment-scripts }}
           deployments: ${{ inputs.deployments }}
@@ -339,19 +353,22 @@ jobs:
         with:
           persist-credentials: false
 
-      # The profiles are XML: yq, from the project's own mise.toml, reads them
+      # The profiles are XML: yq, pinned like every other tool, reads them.
+      # Set up tools also checks mise-config before anything runs.
       - name: Set up tools
         uses: $/shared/setup
         with:
           working-directory: ${{ inputs.working-directory }}
           required-tools: yq
           mise-version: ${{ inputs.mise-version }}
+          mise-config: ${{ inputs.mise-config }}
 
       - name: Resolve deployments
         id: deployments
         uses: $/sqlproject/deployments
         with:
           working-directory: ${{ inputs.working-directory }}
+          mise-config: ${{ inputs.mise-config }}
           deployments: ${{ inputs.deployments }}
           deploy-mode: ${{ inputs.deploy-mode }}
           keep-object-types: ${{ inputs.keep-object-types }}
@@ -394,6 +411,7 @@ jobs:
       apply-runs-on: ${{ inputs.apply-runs-on }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
       mise-version: ${{ inputs.mise-version }}
+      mise-config: ${{ inputs.mise-config }}
       deploy-mode: ${{ inputs.deploy-mode }}
       keep-object-types: ${{ inputs.keep-object-types }}
       deployment-scripts: ${{ inputs.deployment-scripts }}

@@ -1,0 +1,9 @@
+# The tools of every SQL project in this folder: CI passes this file as
+# mise-config. A project that needs another version of one tool would pin
+# just that one in a mise.toml of its own.
+[tools]
+azure-cli = "2.90.0"
+dotnet = "10.0.401"
+"dotnet:microsoft.sqlpackage" = "170.5.96"
+uv = "0.12.19"
+yq = "4.53.6"

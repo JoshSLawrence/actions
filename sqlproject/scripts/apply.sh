@@ -9,7 +9,11 @@
 # nothing is published.
 #
 # Environment variables:
-#   WORKING_DIR - the SQL project's folder, with its mise.toml (required)
+#   WORKING_DIR - the SQL project's folder (required). Its mise.toml pins
+#                 the tools, or SHARED_MISE_CONFIG does
+#   SHARED_MISE_CONFIG
+#               - a mise config the project shares with others, relative to
+#                 the repository root (default: none)
 #   PLAN_DIR    - the downloaded plan artifact (default:
 #                 $RUNNER_TEMP/sqlproject-plan)
 #   PLAN_SHA256 - expected digest, from the plan job (required in GitHub

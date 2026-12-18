@@ -13,8 +13,10 @@
 # deployed.
 #
 # Environment variables:
-#   WORKING_DIR        - the SQL project's folder, with its own mise.toml
-#                        pinning dotnet (required)
+#   WORKING_DIR        - the SQL project's folder (required). Its mise.toml
+#                        pins dotnet, or SHARED_MISE_CONFIG does
+#   SHARED_MISE_CONFIG - a mise config the project shares with others,
+#                        relative to the repository root (default: none)
 #   OUTPUT_DIR         - where the dacpac goes (default:
 #                        $RUNNER_TEMP/sqlproject-dacpac)
 #   DEPLOYMENT_SCRIPTS - "changed" (default): compare with SCRIPTS_BASE;
@@ -118,6 +120,15 @@ build_here() {
   echo "${name}.dacpac"
 }
 
+# With a shared mise config, succeed only if the base commit pins dotnet in
+# one of its configs: otherwise mise would run any dotnet on the runner's PATH
+base_has_dotnet() {
+  if [ -n "${SHARED_MISE_CONFIG:-}" ] && [ -z "$(mise current dotnet 2> /dev/null)" ]; then
+    log_debug "Neither ${WORKING_DIR}/mise.toml nor ${SHARED_MISE_CONFIG} pins dotnet in ${SCRIPTS_BASE:0:7}"
+    return 1
+  fi
+}
+
 log_step "Build the project"
 dacpac_name="$(build_here "$OUTPUT_DIR")" || exit 1
 dacpac="$OUTPUT_DIR/$dacpac_name"
@@ -152,9 +163,12 @@ if [ "$has_scripts" = true ]; then
       log_warn "${WORKING_DIR} doesn't exist in ${SCRIPTS_BASE:0:7} (a new project), so its deployment scripts count as changed."
     else
       log_info "Building ${SCRIPTS_BASE:0:7} to compare deployment scripts"
+      # With the base's own copy of the shared mise config; if it has none
+      # (the call only just set mise-config), with the project's own config
+      base_config="$(cd "$BASE_TREE" && shared_mise_config_path)" || base_config=""
       set +e
       base_name="$(
-        cd "$BASE_TREE/${prefix}" && scope_mise_to_module && build_here "$WORK_DIR/base-out"
+        cd "$BASE_TREE/${prefix}" && scope_mise_to_module "$base_config" && base_has_dotnet && build_here "$WORK_DIR/base-out"
       )"
       base_status=$?
       set -e
