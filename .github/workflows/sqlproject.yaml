@@ -19,12 +19,13 @@
 # create-database is on: then the publish creates a missing one, and the
 # plan says so.
 #
-# Tools: every job that runs one installs exactly what the project folder's
-# own mise.toml pins (dotnet to build; dotnet:microsoft.sqlpackage and yq to
-# plan and publish; azure-cli, with uv, for the Entra token, not needed with
-# SQL authentication) -- nothing from the repository root. mise-config names
-# one mise config for the call's projects to share instead: each project's own
-# mise.toml, if any, is then layered over it.
+# Tools: mise pins them, read as mise does locally: from the project folder's
+# mise.toml, then the folders above it up to the repository root, the nearest
+# winning. mise-config names one file to read instead of those above. A job
+# installs what the project folder's own config pins and, from the others,
+# only what it needs: dotnet to build; dotnet, dotnet:microsoft.sqlpackage and
+# yq to plan and publish; azure-cli, with uv, for the Entra token (not needed
+# with SQL authentication).
 #
 # Sign-in: Entra ID via OIDC, or SQL authentication when sql-user or the
 # sql-password secret is set (apply-sql-user and apply-sql-password give the
@@ -64,8 +65,8 @@ on:
       working-directory:
         description: >-
           The SQL project's folder (exactly one *.sqlproj), relative to the
-          repository root. It pins its own tools in a mise.toml, unless
-          mise-config pins them.
+          repository root. Its tools are pinned in its own mise.toml or in one
+          above it, or in mise-config.
         type: string
         default: "."
       stack-name:
@@ -103,11 +104,13 @@ on:
         default: ""
       mise-config:
         description: >-
-          A mise config every project of this call shares (e.g.
-          database/mise.toml), relative to the repository root. The project
-          folder's own mise.toml, if any, is read too and wins tool by tool.
-          Nothing else is read: no other parent folder, no global config.
-          Default: only the project folder's own mise.toml.
+          A mise config to read instead of the parent folders' (e.g.
+          .github/sql-tools.toml), relative to the repository root. The project
+          folder's own mise.toml, if any, still wins tool by tool. Default:
+          mise's own search, the project folder and each folder above it up to
+          the repository root, the nearest winning. Either way, of the tools
+          pinned outside the project folder only those the job needs are
+          installed, and no global config is read.
         type: string
         default: ""
       max-parallel:
@@ -215,9 +218,10 @@ on:
       preflight-paths:
         description: >-
           Paths (or globs) every deployment's plan depends on (default: the working
-          directory; each deployment's own profile and mise-config are added, and
-          the other profiles left out). A change to any on the target branch
-          since the plan makes it stale.
+          directory; each deployment's own profile is added, and the other
+          profiles left out). mise-config, or without it any mise config in the
+          folders above the project, is always added. A change to any on the
+          target branch since the plan makes it stale.
         type: string
         default: ""
       # --- Cloud auth -----------------------------------------------------------
@@ -306,6 +310,7 @@ jobs:
           required-tools: dotnet
           mise-version: ${{ inputs.mise-version }}
           mise-config: ${{ inputs.mise-config }}
+          search-parents: true
 
       - name: Build
         id: build
@@ -362,6 +367,7 @@ jobs:
           required-tools: yq
           mise-version: ${{ inputs.mise-version }}
           mise-config: ${{ inputs.mise-config }}
+          search-parents: true
 
       - name: Resolve deployments
         id: deployments

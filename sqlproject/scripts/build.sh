@@ -14,9 +14,10 @@
 #
 # Environment variables:
 #   WORKING_DIR        - the SQL project's folder (required). Its mise.toml
-#                        pins dotnet, or SHARED_MISE_CONFIG does
+#                        pins dotnet, or one in a folder above it does
 #   SHARED_MISE_CONFIG - a mise config the project shares with others,
-#                        relative to the repository root (default: none)
+#                        relative to the repository root, read instead of the
+#                        folders above (default: none)
 #   OUTPUT_DIR         - where the dacpac goes (default:
 #                        $RUNNER_TEMP/sqlproject-dacpac)
 #   DEPLOYMENT_SCRIPTS - "changed" (default): compare with SCRIPTS_BASE;
@@ -87,7 +88,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cd_working_dir
+cd_working_dir_for_tools dotnet
 require_mise_tool dotnet
 
 # Build the project in the current directory into a directory, keeping only
@@ -120,13 +121,26 @@ build_here() {
   echo "${name}.dacpac"
 }
 
-# With a shared mise config, succeed only if the base commit pins dotnet in
-# one of its configs: otherwise mise would run any dotnet on the runner's PATH
+# Succeed only if the base commit pins dotnet in one of its mise configs:
+# otherwise mise would run any dotnet on the runner's PATH
 base_has_dotnet() {
-  if [ -n "${SHARED_MISE_CONFIG:-}" ] && [ -z "$(mise current dotnet 2> /dev/null)" ]; then
-    log_debug "Neither ${WORKING_DIR}/mise.toml nor ${SHARED_MISE_CONFIG} pins dotnet in ${SCRIPTS_BASE:0:7}"
+  if [ -z "$(mise current dotnet 2> /dev/null)" ]; then
+    log_debug "${SCRIPTS_BASE:0:7} doesn't pin dotnet for ${WORKING_DIR}. Read: ${JOB_MISE_CONFIGS}."
     return 1
   fi
+}
+
+# Scope mise in the base commit's checkout as in this one, with its configs.
+# If it doesn't have the shared config (the call only just set mise-config),
+# what it would read without one.
+# Usage: scope_mise_to_base
+scope_mise_to_base() {
+  local shared_config
+  shared_config="$(cd "$BASE_TREE" && shared_mise_config_path)" || shared_config=""
+  scope_mise_to_job "$BASE_TREE" "$shared_config" dotnet || {
+    log_debug "${SCRIPTS_BASE:0:7}: ${JOB_MISE_PROBLEM}"
+    return 1
+  }
 }
 
 log_step "Build the project"
@@ -163,12 +177,9 @@ if [ "$has_scripts" = true ]; then
       log_warn "${WORKING_DIR} doesn't exist in ${SCRIPTS_BASE:0:7} (a new project), so its deployment scripts count as changed."
     else
       log_info "Building ${SCRIPTS_BASE:0:7} to compare deployment scripts"
-      # With the base's own copy of the shared mise config; if it has none
-      # (the call only just set mise-config), with the project's own config
-      base_config="$(cd "$BASE_TREE" && shared_mise_config_path)" || base_config=""
       set +e
       base_name="$(
-        cd "$BASE_TREE/${prefix}" && scope_mise_to_module "$base_config" && base_has_dotnet && build_here "$WORK_DIR/base-out"
+        cd "$BASE_TREE/${prefix}" && scope_mise_to_base && base_has_dotnet && build_here "$WORK_DIR/base-out"
       )"
       base_status=$?
       set -e

@@ -1,6 +1,6 @@
 # Design: SQL database projects
 
-- **Status:** approved (revision 5: a shared mise config), 2026-12-18
+- **Status:** approved (revision 6: mise configs are searched as mise does), 2026-12-18
 - **Ships as:** `v0.5.0`
 
 ## Summary
@@ -38,7 +38,7 @@ this document records the decisions and why.
 | Possible data loss | `DataIssue` alerts block the plan unless `allow-data-loss` is on; then Publish uses `BlockOnPossibleDataLoss=False`. |
 | Missing database | Fails the plan unless `create-database` is on (default off); then the plan says it creates the database, and Publish does. |
 | Auth | `azure/login` (OIDC), then `az account get-access-token --resource https://database.windows.net/`, passed as `/AccessToken` inside a mode-600 response file, never on a command line. Or SQL authentication (added in `v0.12.0`): the `sql-user` input and `sql-password` secret, with an `apply-sql-user` / `apply-sql-password` pair for the apply, passed the same way. |
-| Tools | Pinned in the project folder's `mise.toml`: `dotnet`, `"dotnet:microsoft.sqlpackage"` (mise's dotnet backend), `yq`, plus `azure-cli` and `uv` for online plans. Or in one file the call's projects share, named by `mise-config` (added in `v0.13.0`); a project's own file wins tool by tool. |
+| Tools | Pinned in the project folder's `mise.toml`, or in one above it up to the repository root (since `v0.13.0`), the nearest winning: `dotnet`, `"dotnet:microsoft.sqlpackage"` (mise's dotnet backend), `yq`, plus `azure-cli` and `uv` for online plans. `mise-config` names one file to read instead of those above. Of the tools pinned outside the project folder, a job installs only what it needs. |
 | Triggers | `pull_request` and `workflow_dispatch`; `push` to the default branch only with `apply-from-pr: false`. |
 | Drift detection | Deferred. Every PR plan already shows drift (the kept list), and the apply refuses if the database changed after the plan. |
 
@@ -143,41 +143,71 @@ or on premises).
 Added in `v0.13.0`: dozens of projects in one repository meant dozens of
 equal `mise.toml` files, and a version bump was an edit to each.
 
-- **One named file, opt-in.** `mise-config` names it, relative to the
-  repository root. There is no lookup up the tree: it would turn a forgotten
-  file into a silent fallback to the repository root's developer tools, in
-  jobs that hold database credentials; it would change the default; and a
-  caller that picks which projects to plan would have to repeat the same walk
-  to know which file to watch.
-- **The project's own config still counts** and wins tool by tool. That is
-  how mise layers a parent folder's config locally, and it lets one project
-  change one tool.
-- **How:** the file goes into mise's global-config slot, which
-  `scope_mise_to_module` otherwise points at a path that doesn't exist. The
-  ceiling stays at the project's parent, so nothing else is read. The global
-  config root is set to the file's folder, so `{{config_root}}` and relative
-  paths in its `[env]` mean what they mean locally, not the home directory.
+- **The default is mise's own search,** from the project folder up to the
+  repository root, the nearest winning. Only the ceiling moved
+  (`MISE_CEILING_PATHS`, now the repository root's parent): the search itself
+  is mise's.
+- **Why not opt-in only.** Revision 5 read the project's own config and
+  nothing else, unless `mise-config` named a file. It ruled the search out
+  because a forgotten file would fall back to the root's developer tools in
+  jobs that hold database credentials, because it changed the default, and
+  because callers that pick projects would have to watch more files. The
+  owner reversed that before release: mise's
+  [CI guide](https://mise.jdx.dev/continuous-integration.html) says to use
+  the same `mise.toml` in CI and in development, and its docs show a parent
+  folder's config shared by the projects below it, so a workflow that ignores
+  it surprises people who know mise. Each objection got an answer instead:
+  - the root's developer tools: a job never installs or runs them (next
+    point), and a tool it needs that nothing pins still fails;
+  - the default: a project that pins its own tools keeps those versions. What
+    can change is listed in the
+    [README](../../sqlproject/README.md#upgrading-from-before-v0130);
+  - callers that pick projects must watch the parents' configs: documented.
+- **Only the tools a job needs,** from outside the project folder: a big
+  repository's root may pin dozens. `scope_mise_to_job` sets
+  `MISE_ENABLE_TOOLS` to the job's tools, plus all the project's own configs
+  pin, plus what those need to install (`uv`, `dotnet`). mise then ignores
+  every other tool, and the environment beats any config's `[settings]`.
+  `mise install <tool>` alone isn't enough: `mise exec` installs whatever
+  configured tool is missing. So each script names its tools, the same as its
+  job's `required-tools` (a test compares them).
+- **`mise-config` replaces the search** with one named file, relative to the
+  repository root, for pins that mise wouldn't find, or to leave the root's
+  config out. The project's own config still wins tool by tool.
+- **How `mise-config` works:** the file goes into mise's global-config slot,
+  which otherwise points at a path that doesn't exist. The ceiling stays at
+  the project's parent, so nothing else is read. The global config root is
+  set to the file's folder, so `{{config_root}}` and relative paths in its
+  `[env]` mean what they mean locally, not the home directory.
 - **Checked by us.** mise ignores a missing global config without a word, so
   the scripts check the path themselves: a file, inside the repository, also
   after following symlinks. The tools a job needs are checked against the
-  merged result, so a missing pin still fails.
-- **It makes plans stale,** whatever `preflight-paths` says: another SDK can
-  build another dacpac, and another SqlPackage can plan differently.
-  `deployments.sh` adds the file to every deployment's paths, and the apply's
-  stale-plan check adds it again, for callers of `sqlproject-deploy.yaml` or
-  `sqlproject/apply` alone.
-- **The base-commit build** uses the base's own copy, or the project's own
-  config when the base has none, and never the pull request's copy. If
-  neither pins `dotnet`, the scripts count as changed.
+  merged result, so a missing pin still fails, naming the files read.
+- **The whole repository is trusted** with the search: mise refuses a config
+  with an `[env]` or a template that isn't. Only the project's folder and the
+  folders above it are read, and they can already change the workflow.
+- **They make plans stale,** whatever `preflight-paths` says: another SDK can
+  build another dacpac, and another SqlPackage can plan differently. The
+  apply's stale-plan check adds every name mise reads, in each folder above
+  the project, whether the file exists or not: one added since the plan
+  counts. It's there, not in `deployments.sh`, so that callers of
+  `sqlproject-deploy.yaml` or `sqlproject/apply` alone get it too.
+- **The base-commit build** does the same search inside the base's checkout,
+  or uses the base's own copy of `mise-config` (the search when it has none),
+  and never the pull request's files. If they don't pin `dotnet`, the scripts
+  count as changed.
 - **A `dotnet` pin installs an SDK; it doesn't select it.** mise keeps every
   SDK in one folder, and without a `global.json` `dotnet` runs the highest
   one there. So a pinned SDK may not be the one that runs on a runner that
   keeps mise's data, or in the base-commit build when the pull request's is
-  higher. That was so before `mise-config`, and still is: an exact SDK needs
-  a `global.json`.
-- **SQL projects only.** The shared scripts support every area, but the
-  others get the input when someone needs it. No default versions ship with
-  the workflow: callers keep owning their pins.
+  higher. That was so with a pin per project, and still is: an exact SDK
+  needs a `global.json`.
+- **SQL projects only, for now.** OpenTofu, Data Factory and Synapse still
+  read only the module's own config. The shared scripts already support the
+  rest: an area switches when its scripts name their tools
+  (`cd_working_dir_for_tools`), its `shared/setup` steps set `search-parents`
+  and its stale-plan check gets `SEARCH_PARENTS`. No default versions ship
+  with the workflow: callers keep owning their pins.
 
 ## Deployment scripts
 
@@ -261,16 +291,19 @@ they are easy to get wrong:
 - `tests/sqlproject/scripts-test.sh` (pre-commit and CI Lint): offline, with
   stubs for mise, dotnet, sqlpackage, az and gh, canned reports and scripts
   in `tests/sqlproject/fixtures/`, and throwaway Git repositories for the
-  deployment-scripts comparison. The real mise says which pins it reads with
-  and without `mise-config`; nothing is installed.
+  deployment-scripts comparison. The real mise says which configs and pins it
+  reads, with the search and with `mise-config`; nothing is installed.
 - `tests/sqlproject/engine-test.sh` (CI job "SQL project engine"): the real
   scripts against a SQL Server container, with SQL authentication as the
   workflow passes it, and the container's self-signed certificate trusted
   by the profile.
 - CI end-to-end calls: "E2E sqlproject" (additive) and "E2E sqlproject
   truth", planning the fixture offline against `ci/baseline.dacpac`
-  (`tests/sqlproject/make-baseline.sh` rebuilds it), and "E2E sqlproject
-  shared config", the same for a project without a `mise.toml`.
+  (`tests/sqlproject/make-baseline.sh` rebuilds it). "E2E sqlproject shared
+  config" and "E2E sqlproject parent config" do the same for a project
+  without a `mise.toml`, with `mise-config` and with the search; its parent's
+  config also pins a tool that can't be installed, which fails any job that
+  tries.
 - Not feasible without Azure: OIDC sign-in, the token, private endpoints.
 
 ## Alternatives not taken

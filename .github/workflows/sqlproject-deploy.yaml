@@ -48,8 +48,8 @@ on:
       working-directory:
         description: >-
           The SQL project's folder (exactly one *.sqlproj), relative to the
-          repository root. It pins its own tools in a mise.toml, unless
-          mise-config pins them.
+          repository root. Its tools are pinned in its own mise.toml or in one
+          above it, or in mise-config.
         type: string
         default: "."
       stack-name:
@@ -95,11 +95,13 @@ on:
         default: ""
       mise-config:
         description: >-
-          A mise config every project of this call shares (e.g.
-          database/mise.toml), relative to the repository root. The project
-          folder's own mise.toml, if any, is read too and wins tool by tool.
-          Nothing else is read: no other parent folder, no global config.
-          Default: only the project folder's own mise.toml.
+          A mise config to read instead of the parent folders' (e.g.
+          .github/sql-tools.toml), relative to the repository root. The project
+          folder's own mise.toml, if any, still wins tool by tool. Default:
+          mise's own search, the project folder and each folder above it up to
+          the repository root, the nearest winning. Either way, of the tools
+          pinned outside the project folder only those the job needs are
+          installed, and no global config is read.
         type: string
         default: ""
       # --- Deployment options ---------------------------------------------------
@@ -194,7 +196,8 @@ on:
       preflight-paths:
         description: >-
           Paths (or globs) the plan depends on (default: the working directory).
-          mise-config is always added; the deployment's own profile isn't, so
+          mise-config, or without it any mise config in the folders above the
+          project, is always added; the deployment's own profile isn't, so
           include it when you set this (sqlproject.yaml does). A change to any
           on the target branch since the plan makes it stale.
         type: string
@@ -339,6 +342,7 @@ jobs:
             ${{ inputs.target-dacpac == '' && env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
           mise-config: ${{ inputs.mise-config }}
+          search-parents: true
 
       - name: Plan
         id: plan
@@ -491,6 +495,7 @@ jobs:
             ${{ env.SQL_AUTH == 'entra' && 'azure-cli' || '' }}
           mise-version: ${{ inputs.mise-version }}
           mise-config: ${{ inputs.mise-config }}
+          search-parents: true
 
       - name: Apply
         id: apply

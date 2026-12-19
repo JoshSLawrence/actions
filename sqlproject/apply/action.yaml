@@ -9,7 +9,7 @@ description: >-
   with create-database); then runs SqlPackage Publish with the plan's own
   dacpac, profile and options. Download the plan artifact into plan-dir,
   sign in with azure/login (not needed with SQL authentication: sql-user
-  and sql-password), and run shared/setup (dotnet,
+  and sql-password), and run shared/setup (search-parents true; dotnet,
   dotnet:microsoft.sqlpackage, yq, and azure-cli for Entra ID, pinned)
   first. Gate the job with an environment that requires reviewers.
 
@@ -41,7 +41,8 @@ inputs:
       Repository paths the plan depends on, space- or newline-separated: a
       change to any of them on the target branch since the plan makes it
       stale; an entry starting with ! excludes what it matches. Default: the
-      working directory. mise-config is always added.
+      working directory. mise-config, or without it any mise config in the
+      folders above the project, is always added.
     required: false
     default: ""
   sql-user:
@@ -53,7 +54,10 @@ inputs:
     required: false
     default: ""
   mise-config:
-    description: The mise config the project shares with others, as given to shared/setup, relative to the repository root.
+    description: >-
+      The mise config to read instead of the parent folders', as given to
+      shared/setup, relative to the repository root. Default: mise's own
+      search, up to the repository root (shared/setup's search-parents).
     required: false
     default: ""
   github-token:
@@ -79,6 +83,8 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         PREFLIGHT_PATHS: ${{ inputs.preflight-paths || inputs.working-directory }}
         SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
+        SEARCH_PARENTS: "true"
+        WORKING_DIR: ${{ inputs.working-directory }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}

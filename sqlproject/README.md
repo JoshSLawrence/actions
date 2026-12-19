@@ -80,10 +80,9 @@ with SQL logins is in
 
 ## Concepts
 
-- **Project folder:** the folder with exactly one `*.sqlproj`. It pins its
-  own tools in a `mise.toml` (below), or shares one with other projects
-  ([Sharing one mise config](#sharing-one-mise-config)). Nothing from the
-  repository root is used.
+- **Project folder:** the folder with exactly one `*.sqlproj`. Its tools are
+  pinned in its own `mise.toml`, or in one above it that several projects
+  share ([Sharing one mise config](#sharing-one-mise-config)).
 - **Deployment:** the project's dacpac with one publish profile, e.g.
   `deployments/dev.publish.xml`. The profile names the server and the
   database; the deployment is named after the file (`dev.publish.xml` is
@@ -134,8 +133,9 @@ sqlproject-deploy.yaml                   plan ──> apply (after approval)
   with nothing to do asks for no approval. After the environment's approval
   it:
   1. refuses a stale plan: the PR moved on, or the project's files changed
-     on the target branch since (`mise-config` counts, a sibling
-     deployment's profile does not), or the target branch was rewritten;
+     on the target branch since (a mise config above the project, or
+     `mise-config`, counts; a sibling deployment's profile does not), or the
+     target branch was rewritten;
   2. checks the plan's SHA-256;
   3. plans again against the live database and refuses if the report is not
      the reviewed one, or the database was created or dropped since: someone
@@ -164,8 +164,9 @@ One publish runs at a time per database, from whichever workflow or PR.
    `dotnet` builds, SqlPackage (installed by mise as a dotnet tool) plans
    and publishes, `yq` reads profiles and reports, `azure-cli` (installed
    with `uv`) gets the Entra token. With `target-dacpac` or
-   [SQL authentication](#sql-authentication) no `azure-cli` is used. With
-   many projects, pin them once instead:
+   [SQL authentication](#sql-authentication) no `azure-cli` is used. Keep
+   these names: mise matches tools by name, so `aqua:mikefarah/yq` isn't
+   `yq`. With many projects, pin them once in a folder above:
    [Sharing one mise config](#sharing-one-mise-config).
 2. **The database identity.** By default the workflow signs in with an
    Entra token, so the identity of `AZURE_CLIENT_ID` must be a user of each
@@ -197,12 +198,14 @@ One publish runs at a time per database, from whichever workflow or PR.
 
 ## Sharing one mise config
 
-With many projects, pin the tools once and name the file in `mise-config`
-(added in `v0.13.0`):
+With many projects, pin the tools once, in a `mise.toml` in a folder above
+them (since `v0.13.0`). There is nothing to set: the workflow reads mise
+configs as mise does on your machine.
 
 ```text
+mise.toml                the repository's own tools: node, terraform, ...
 database/
-├── mise.toml            the pins, once
+├── mise.toml            the SQL projects' pins, once
 ├── Alpha/               no mise.toml
 ├── Beta/                no mise.toml
 └── Gamma/
@@ -211,6 +214,10 @@ database/
 ```
 
 ```yaml
+on:
+  pull_request:
+    paths: [database/**, mise.toml] # the parents' mise configs too
+
 jobs:
   database:
     strategy:
@@ -225,44 +232,106 @@ jobs:
       pull-requests: write
     with:
       working-directory: database/${{ matrix.project }}
-      mise-config: database/mise.toml
       deployments: deployments/*.publish.xml
       apply-environment: "{deployment}"
 ```
 
-- **What is read:** the project's own mise config, then `mise-config` for
-  everything the project doesn't pin. `[env]` and `[settings]` merge the same
-  way. Nothing else: no other parent folder, not the repository root's
-  `mise.toml`, not the runner's global config. Without `mise-config`, only
-  the project's own config counts.
+**What is read:** the project folder's mise config, then that of each folder
+above it, up to and including the repository root. They merge, and the
+nearest wins tool by tool. Every
+[name mise reads](https://mise.jdx.dev/configuration.html#mise-toml) counts,
+not just `mise.toml`. Nothing above the repository root is read, nor the
+runner's global config (your own machine's mise reads both).
+
+**Which tools are installed:**
+
+- From the project folder's own config: everything it pins. That's how a
+  project asks for an extra tool, e.g. `node` for a build target.
+- From the configs above it, or `mise-config`: only what the job needs, so a
+  root `mise.toml` may pin as much as it likes. That is `dotnet` to build;
+  `dotnet`, `dotnet:microsoft.sqlpackage` and `yq` to plan and publish, with
+  `azure-cli` for Entra ID; and what those need to install: `uv` for
+  `azure-cli`, `dotnet` for a .NET tool. A build target that runs any other
+  tool doesn't find it, even if the root pins it.
+
+This list is the workflow's: a config's own `enable_tools` and
+`disable_tools` settings don't change it.
+
+**Everything else in those files applies too:** `[env]`, `[vars]`,
+`[settings]`, hooks and `min_version`, from the repository root down, for
+every tool the jobs run. An `[env]` in the root's `mise.toml` reaches `dotnet
+build` and SqlPackage. A file mise can't read, or a `min_version` newer than
+`mise-version`, fails the run.
+
+**Changing one of those files** can change a plan, so it makes the pending
+plans of every project below it stale, whatever `preflight-paths` says. So
+does adding or deleting one. Other files they lead to aren't watched: a
+`mise.lock`, a file an `[env]` loads, a `global.json` above the project. Pin
+exact versions, and add such files to `preflight-paths`.
+
+**If the caller decides which projects run,** it must watch the parents'
+configs too: add them to the workflow's `paths`, and to any script or job
+that picks the projects. The workflow can't do that for you, as it runs
+after that choice.
+
+**The deployment-scripts comparison** builds the base commit with the configs
+in that commit, searched the same way. If they don't pin `dotnet`, the
+scripts count as changed, with a warning.
+
+### Naming the file: mise-config
+
+`mise-config` names one file to read instead of the folders above:
+
+```yaml
+    with:
+      working-directory: database/Alpha
+      mise-config: .github/sql-tools.toml
+```
+
+Use it when the pins are somewhere mise doesn't look, or to keep the
+repository root's `[env]` and settings out of the jobs.
+
+- **What is read:** the project's own config, then that file. No search.
 - **The path** is relative to the repository root. It must name a file in
   the repository: a missing file, a folder or a path that leads outside
   (through a symlink too) fails the run before any tool is installed.
-- **On your machine:** put it in a `mise.toml` in a folder above the
-  projects, as above. mise finds that by itself, so you get the versions CI
-  installs. A file anywhere else, or with another name (say
-  `.github/sql-tools.toml`), works in CI only: mise on your machine won't
-  read it. Your mise also reads what CI leaves out, such as the repository
-  root's `mise.toml`.
-- **Changing it** can change every project's plan, so it makes every pending
-  plan stale, whatever `preflight-paths` says. Pin exact versions in it: mise
-  reads a `mise.lock` next to it, but the workflow doesn't watch that file.
-- **If the caller decides which projects run,** it must watch the file too:
-  add it to the workflow's `paths`, and to any script or job that picks the
-  projects. The workflow can't do that for you, as it runs after that choice.
-- **The deployment-scripts comparison** builds the base commit with that
-  commit's copy of the file. When the base has none yet, it uses the
-  project's own config there; if that doesn't pin `dotnet` either, the
-  scripts count as changed, with a warning.
+- **On your machine** mise doesn't know about the input: it finds only a
+  `mise.toml` (or another of its names) in a folder above the project.
+- **Stale plans and path filters:** the same as above, for that one file.
+- **The deployment-scripts comparison** uses the base commit's copy of the
+  file. When the base has none yet, it searches as if `mise-config` weren't
+  set.
 
-**Which .NET SDK runs:** the `dotnet` pin, shared or the project's own,
-installs an SDK but doesn't select it. mise keeps every SDK in one folder,
-and without a `global.json`, `dotnet` runs the highest one there. On a fresh
-runner that is usually the pinned one. On a runner that keeps mise's data
-between jobs, on your machine, or when the deployment-scripts comparison
-builds a base commit that pins a lower SDK, a higher one can run instead. If
-a project needs an exact SDK, give it a `global.json` with that version and
-`"rollForward": "disable"`.
+### Upgrading from before v0.13.0
+
+Until `v0.13.0` only the project folder's own config was read, and it had to
+pin every tool. A project that does still gets exactly those versions,
+because the nearest config wins. What can change for it, if the repository
+has mise configs above the project:
+
+- their `[env]`, `[vars]`, `[settings]`, hooks and `min_version` now apply,
+  and one that mise can't read fails the run;
+- a change to one makes pending plans stale;
+- a tool missing from the project's config may now come from them, where it
+  was an error before.
+
+Whatever is above it, the project's own `enable_tools` and `disable_tools`
+settings no longer have a say, and the deployment scripts count as changed
+when the base commit pins no `dotnet` for the project (it was built with any
+`dotnet` the runner had).
+
+To keep the folders above out, point `mise-config` at the project's own
+`mise.toml`.
+
+### Which .NET SDK runs
+
+The `dotnet` pin, shared or the project's own, installs an SDK but doesn't
+select it. mise keeps every SDK in one folder, and without a `global.json`,
+`dotnet` runs the highest one there. On a fresh runner that is usually the
+pinned one. On a runner that keeps mise's data between jobs, on your machine,
+or when the deployment-scripts comparison builds a base commit that pins a
+lower SDK, a higher one can run instead. If a project needs an exact SDK,
+give it a `global.json` with that version and `"rollForward": "disable"`.
 
 **A project with a `global.json`** needs an SDK installed that satisfies it,
 and mise ignores `global.json` by default. Either:
@@ -310,7 +379,7 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 | `apply` | `true` | Include the apply job (`false` = plan only) |
 | `apply-from-pr` | `true` | Publish from the PR before merge; `false` = on the default branch only (add a `push` trigger) |
 | `apply-environment` | none | Environment with required reviewers; `{deployment}`; required with `apply` |
-| `preflight-paths` | working directory | What plans depend on; each profile and `mise-config` are added, the other profiles left out |
+| `preflight-paths` | working directory | What plans depend on; each profile and the mise configs above the project (or `mise-config`) are added, the other profiles left out |
 | `runs-on` | `ubuntu-latest` | Runner of every job without its own: a label, or JSON (below) |
 | `build-runs-on` | `runs-on` | Runner of the build job |
 | `plan-runs-on` | `runs-on` | Runner of each deployment's plan job; must reach the database |
@@ -318,7 +387,7 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 | `timeout-minutes` | `30` | Timeout for each job |
 | `max-parallel` | `4` | Most deployments at once |
 | `mise-version` | `2026.9.12` | mise version |
-| `mise-config` | none | A mise config the call's projects share, under each project's own ([Sharing one mise config](#sharing-one-mise-config)) |
+| `mise-config` | none | A mise config to read instead of those above the project, under the project's own ([Sharing one mise config](#sharing-one-mise-config)) |
 | `azure-client-id` | `vars.AZURE_CLIENT_ID` | Azure identity for OIDC |
 | `apply-azure-client-id` | `azure-client-id` | Separate (write) identity for apply |
 | `azure-tenant-id` | `vars.AZURE_TENANT_ID` | Azure tenant |
@@ -357,7 +426,8 @@ with or without labels:
 `sqlproject-deploy.yaml` is the building block: plan and apply of one
 deployment, taking a `dacpac-artifact` (sqlproject/build's output) and the
 deployment's resolved `profile`. Called directly, its `preflight-paths` gets
-only `mise-config` added: if you set it, include the profile.
+only the mise configs above the project (or `mise-config`) added: if you set
+it, include the profile.
 
 ## Deploy modes
 
@@ -522,8 +592,10 @@ jobs:
 The workflows are made of these; use them directly for a different job
 layout. Each action's inputs are documented in its `action.yaml`. Run
 [`shared/setup`](../shared/setup/action.yaml) first in every job that runs a
-tool (it installs the project's mise tools). With a shared mise config, pass
-the same `mise-config` to it and to every `sqlproject/*` action.
+tool (it installs the project's mise tools), with `search-parents: true`:
+the `sqlproject/*` actions read the mise configs above the project, so it
+must too. With `mise-config`, pass the same one to it and to every
+`sqlproject/*` action.
 
 <!-- markdownlint-disable MD013 -->
 
@@ -576,9 +648,10 @@ self-signed certificate, as the repository's engine test does.
 - **No caches:** NuGet packages are not cached, so nothing restored into an
   apply job can have been poisoned by another run.
 - **A mise config is code:** its `[env]` templates and hooks can run in every
-  job, the plan and apply with their credentials included. The only ones read
-  are the project's and the one `mise-config` names, so protect that file
-  like the workflow (e.g. with `CODEOWNERS`).
+  job, the plan and apply with their credentials included. The ones read are
+  the project's and those above it up to the repository root (or the one
+  `mise-config` names), so protect them like the workflow (e.g. with
+  `CODEOWNERS`).
 - **The base-commit build** runs the target branch's own code, never a
   fork's.
 - **Destructive operations** are explicit: databases are created only with

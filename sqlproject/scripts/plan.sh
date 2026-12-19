@@ -14,9 +14,10 @@
 # Environment variables:
 #   WORKING_DIR        - the SQL project's folder (required); PROFILE and
 #                        TARGET_DACPAC are relative to it. Its mise.toml pins
-#                        the tools, or SHARED_MISE_CONFIG does
+#                        the tools, or those in the folders above it do
 #   SHARED_MISE_CONFIG - a mise config the project shares with others,
-#                        relative to the repository root (default: none)
+#                        relative to the repository root, read instead of the
+#                        folders above (default: none)
 #   DACPAC_DIR         - sqlproject/build's dacpac-dir (required)
 #   PROFILE            - the deployment's publish profile (required)
 #   DEPLOYMENT         - the deployment's name, for the summary
@@ -186,7 +187,12 @@ strip_bom() {
 }
 
 # --- Check the inputs ---------------------------------------------------------------
-cd_working_dir
+# Exactly what the workflow's Set up tools step installs (required-tools)
+tools=(dotnet dotnet:microsoft.sqlpackage yq)
+if [ -z "$TARGET_DACPAC" ] && [ "$SQL_AUTH" = entra ]; then
+  tools+=(azure-cli)
+fi
+cd_working_dir_for_tools "${tools[@]}"
 require_mise_tool dotnet
 require_mise_tool dotnet:microsoft.sqlpackage
 require_mise_tool yq

@@ -31,9 +31,10 @@
 #   TARGET_DACPAC      - plan against this dacpac instead of the database
 #                        (needs APPLY=false)
 #   SHARED_MISE_CONFIG - a mise config the project shares with others,
-#                        relative to the repository root (default: none, so
-#                        the project needs its own). Added to every
-#                        deployment's preflight paths.
+#                        relative to the repository root (default: none:
+#                        its own, and those of the folders above it). Added
+#                        to every deployment's preflight paths; the apply's
+#                        stale-plan check adds the folders' by itself.
 #
 # Outputs:
 #   matrix       - {"deployment": [{name, profile, variables,
@@ -75,6 +76,7 @@ if [ ! -d "$dir" ]; then
   log_error "working-directory '${dir}' doesn't exist. It's relative to the repository root."
   exit 1
 fi
+root="$(pwd -P)"
 shared_config="$(shared_mise_config_path)" || {
   log_error "$shared_config"
   exit 1
@@ -87,8 +89,10 @@ if [ ! -f "${projects[0]}" ]; then
 elif [ ${#projects[@]} -gt 1 ]; then
   problem "More than one SQL project in ${dir}: $(printf '%s ' "${projects[@]##*/}")Put one SQL project per folder."
 fi
-if [ -z "$shared_config" ] && [ ! -f "$dir/mise.toml" ] && [ ! -f "$dir/.mise.toml" ]; then
-  problem "No mise config for ${dir}: it has no mise.toml, and mise-config isn't set. Add a mise.toml there, or set mise-config to a file your projects share."
+# The profiles are read with the project's own yq, wherever it's pinned
+mise_problem="$(cd "$dir" && { scope_mise_to_job "$root" "$shared_config" yq || echo "$JOB_MISE_PROBLEM"; })"
+if [ -n "$mise_problem" ]; then
+  problem "$mise_problem"
 fi
 
 # --- Inputs -----------------------------------------------------------------
@@ -186,14 +190,16 @@ while IFS= read -r file; do
   fi
   seen["$name"]="$file"
 
-  # The profile itself, read with the project's yq (mise scopes to the folder
-  # it runs in)
-  if profile_json="$(cd "$dir" && scope_mise_to_module "$shared_config" && sql_profile_json "$file")"; then
+  # The profile itself (mise scopes to the folder it runs in)
+  if [ -n "$mise_problem" ]; then
+    continue # reported above: without its configs, there's no yq to read it
+  fi
+  if profile_json="$(cd "$dir" && scope_mise_to_job "$root" "$shared_config" yq && sql_profile_json "$file")"; then
     while IFS= read -r line; do
       [ -n "$line" ] && problem "$line"
     done < <(sql_profile_problems "$profile_json" "${dir}/${file}")
   else
-    problem "Couldn't read ${dir}/${file} as XML. Check it is well-formed (open it in VS Code, or run 'xmllint ${dir}/${file}'), and that yq is pinned in ${dir}/mise.toml${SHARED_MISE_CONFIG:+ or ${SHARED_MISE_CONFIG}}."
+    problem "Couldn't read ${dir}/${file} as XML. Check it is well-formed (open it in VS Code, or run 'xmllint ${dir}/${file}'), and that yq is pinned for ${dir} (${SHARED_MISE_CONFIG:-in its mise.toml, or one above it})."
   fi
 
   variables="${VARIABLES:-}"

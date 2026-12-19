@@ -9,8 +9,8 @@ description: >-
   allowed. A database that doesn't exist fails the plan unless
   create-database is on. Upload plan-dir as an artifact for
   sqlproject/apply when has-changes is true. Sign in with azure/login and
-  run shared/setup (dotnet, dotnet:microsoft.sqlpackage, yq and azure-cli
-  pinned) first; with SQL authentication (sql-user and sql-password) or
+  run shared/setup (search-parents true; dotnet, dotnet:microsoft.sqlpackage,
+  yq and azure-cli pinned) first; with SQL authentication (sql-user and sql-password) or
   target-dacpac, no Azure sign-in or azure-cli is needed.
 
 inputs:
@@ -87,7 +87,10 @@ inputs:
     required: false
     default: none
   mise-config:
-    description: The mise config the project shares with others, as given to shared/setup, relative to the repository root.
+    description: >-
+      The mise config to read instead of the parent folders', as given to
+      shared/setup, relative to the repository root. Default: mise's own
+      search, up to the repository root (shared/setup's search-parents).
     required: false
     default: ""
   plan-dir:

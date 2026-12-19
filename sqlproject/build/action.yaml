@@ -4,10 +4,10 @@ description: >-
   decides whether its pre- and post-deployment scripts count as a change
   (a deployment report never shows them) by comparing them with a build of
   the base commit. Runs offline, with no credentials, so it's safe on PRs
-  from forks. Run shared/setup first, with dotnet pinned in the project's
-  mise.toml or mise-config. A commit SHA as scripts-base needs a checkout
-  with that commit (fetch-depth 0). Upload dacpac-dir as an artifact for
-  sqlproject/plan.
+  from forks. Run shared/setup first (search-parents true), with dotnet
+  pinned in the project's mise.toml, one above it, or mise-config. A commit
+  SHA as scripts-base needs a checkout with that commit (fetch-depth 0).
+  Upload dacpac-dir as an artifact for sqlproject/plan.
 
 inputs:
   working-directory:
@@ -35,7 +35,10 @@ inputs:
     required: false
     default: changed
   mise-config:
-    description: The mise config the project shares with others, as given to shared/setup, relative to the repository root.
+    description: >-
+      The mise config to read instead of the parent folders', as given to
+      shared/setup, relative to the repository root. Default: mise's own
+      search, up to the repository root (shared/setup's search-parents).
     required: false
     default: ""
   scripts-base:

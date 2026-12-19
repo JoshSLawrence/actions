@@ -10,10 +10,11 @@
 #
 # Environment variables:
 #   WORKING_DIR - the SQL project's folder (required). Its mise.toml pins
-#                 the tools, or SHARED_MISE_CONFIG does
+#                 the tools, or those in the folders above it do
 #   SHARED_MISE_CONFIG
 #               - a mise config the project shares with others, relative to
-#                 the repository root (default: none)
+#                 the repository root, read instead of the folders above
+#                 (default: none)
 #   PLAN_DIR    - the downloaded plan artifact (default:
 #                 $RUNNER_TEMP/sqlproject-plan)
 #   PLAN_SHA256 - expected digest, from the plan job (required in GitHub
@@ -84,13 +85,15 @@ database="$(jq -r .database "$TARGET")"
 dacpac="$(jq -r .dacpac "$TARGET")"
 log_info "Publishing ${dacpac} to ${database} on ${server}"
 
-cd_working_dir
-require_mise_tool dotnet
-require_mise_tool dotnet:microsoft.sqlpackage
-require_mise_tool yq
+# Exactly what the workflow's Set up tools step installs (required-tools)
+tools=(dotnet dotnet:microsoft.sqlpackage yq)
 if [ "$SQL_AUTH" = entra ]; then
-  require_mise_tool azure-cli
+  tools+=(azure-cli)
 fi
+cd_working_dir_for_tools "${tools[@]}"
+for tool in "${tools[@]}"; do
+  require_mise_tool "$tool"
+done
 
 # Defense in depth: the plan job fails a plan with possible data loss that
 # isn't allowed, so none should get here

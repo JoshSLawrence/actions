@@ -145,12 +145,17 @@ catalog, layout and principles.
 - **Tools are per root module** (or factory/workspace folder). Every script
   that runs a tool goes through `cd_working_dir`, which scopes mise to the
   module's own `mise.toml`. That means nothing from parent directories or
-  global config. The one exception is a file the caller names: `mise-config`
-  (the SQL project workflows only), which `scope_mise_to_module` layers under
-  the module's own config. Every script that runs a tool must get the same
-  `SHARED_MISE_CONFIG` as the install step, so pass the input on to every
-  action. Run tools with `mise exec -- <tool>` (`arm_az` for az).
-  mise installs `azure-cli` with `uv`, so a folder pinning one pins both.
+  global config. Run tools with `mise exec -- <tool>` (`arm_az` for az).
+- **SQL projects read parent mise configs too.** Their scripts name the tools
+  they need, `cd_working_dir_for_tools dotnet yq`, which calls
+  `scope_mise_to_job`: mise's own search up to the repository root, or the
+  one file `mise-config` names, and of the tools those pin only the named
+  ones. Keep a script's
+  names equal to its job's `required-tools`, set `search-parents: true` on
+  its `shared/setup` step, and pass `mise-config` on to every action: steps
+  that disagree install tools nobody asked for, or miss one. The other areas
+  will follow.
+- mise installs `azure-cli` with `uv`, so a folder pinning one pins both.
 - **Data Factory and Synapse deployments** are the template × one ARM
   parameters file, resolved by `arm_list_deployments` in `arm.sh`. Their
   plans hold `deploy/` (template, rendered parameters, `target.json`) and
@@ -264,7 +269,7 @@ catalog, layout and principles.
     apply with stubbed az and pwsh);
   - the SQL project script tests (`tests/sqlproject/scripts-test.sh`:
     names, input validation, the build's scripts comparison, reports, plan
-    and apply with stubbed tools, secret handling, the shared mise config);
+    and apply with stubbed tools, secret handling, which mise configs and tools a job gets);
   - the OpenTofu hooks on the fixtures.
 - The apply scripts need a real factory or workspace: CI stops the Data
   Factory and Synapse e2e runs at the plan. The SQL project apply is run for
