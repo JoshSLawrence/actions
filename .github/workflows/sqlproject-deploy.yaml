@@ -196,10 +196,10 @@ on:
       preflight-paths:
         description: >-
           Paths (or globs) the plan depends on (default: the working directory).
-          mise-config, or without it any mise config in the folders above the
-          project, is always added; the deployment's own profile isn't, so
-          include it when you set this (sqlproject.yaml does). A change to any
-          on the target branch since the plan makes it stale.
+          Every mise config the project reads is always added (its own, and
+          mise-config or those in the folders above it); the deployment's own
+          profile isn't, so include it when you set this (sqlproject.yaml does).
+          A change to any on the target branch since the plan makes it stale.
         type: string
         default: ""
       # --- Cloud auth -----------------------------------------------------------

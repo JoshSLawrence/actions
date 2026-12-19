@@ -59,7 +59,11 @@ fi
 if is_true "${INSTALL:-true}"; then
   log_cmd mise install
   if ! mise install; then
-    log_error "mise install failed in ${WORKING_DIR}. Check each tool and version in ${JOB_MISE_CONFIGS:-its mise config} exists ('mise ls-remote <tool>')."
+    runtime=""
+    if [ -n "${JOB_MISE_CONFIGS:-}" ]; then
+      runtime=" If its message says a command wasn't found, pin the tool that has it (e.g. node, python or go) in ${WORKING_DIR}/mise.toml: the job installs only its own tools from any other config."
+    fi
+    log_error "mise install failed in ${WORKING_DIR}. Check each tool and version in ${JOB_MISE_CONFIGS:-its mise config} exists ('mise ls-remote <tool>').${runtime}"
     exit 1
   fi
   log_info "Tools for ${WORKING_DIR}:"

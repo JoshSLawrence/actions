@@ -44,7 +44,7 @@ inputs:
     required: false
     default: ""
   preflight-paths:
-    description: "Paths every deployment's plan depends on (default: the working directory). mise-config is always added; the apply adds the parent folders' mise configs."
+    description: "Paths every deployment's plan depends on (default: the working directory). mise-config is always added; the apply adds the project's own and its parent folders' mise configs."
     required: false
     default: ""
   apply:

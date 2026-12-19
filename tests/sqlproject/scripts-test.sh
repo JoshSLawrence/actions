@@ -92,7 +92,10 @@ case "${1:-}" in
     fi
     PATH="${PATH#"$STUBS":}" exec "$tool" "$@"
     ;;
-  install) echo "${MISE_ENABLE_TOOLS-everything}" >> "$STUB_LOG/tools.log" ;;
+  install)
+    echo "${MISE_ENABLE_TOOLS-everything}" >> "$STUB_LOG/tools.log"
+    exit "${STUB_INSTALL_EXIT:-0}"
+    ;;
   config)
     # Its own directories, so it leaves nothing on this machine
     MISE_DATA_DIR="$STUB_LOG/mise/data" MISE_STATE_DIR="$STUB_LOG/mise/state" \
@@ -1151,6 +1154,20 @@ printf '[tools]\n"dotnet:microsoft.sqlpackage" = "170.5.96"\n' > database/Delta/
 expect "search: a project's own .NET tool brings the parent's dotnet, which installs it" "dotnet:microsoft.sqlpackage=170.5.96 dotnet=10.0.401 yq=4.53.6" "$(TOOLS=yq pins Delta "")"
 printf '[settings]\nenable_tools = ["terraform"]\ndisable_tools = ["yq"]\n' > database/Delta/mise.toml
 expect "search: no config's settings change the list" "yq=4.53.6" "$(TOOLS=yq pins Delta "")"
+printf '[settings]\nidiomatic_version_file_enable_tools = ["node"]\n' > database/Delta/mise.toml
+echo "20.0.0" > database/Delta/.nvmrc
+expect "search: the project's own version file counts, where its config reads them" "node=20.0.0 yq=4.53.6" "$(TOOLS=yq pins Delta "")"
+expect "search: ... even if the job's environment has a list without it" "node=20.0.0 yq=4.53.6" "$(MISE_ENABLE_TOOLS=yq TOOLS=yq pins Delta "")"
+rm database/Delta/.nvmrc
+cat > database/Delta/mise.toml << TOML
+[env]
+ASKED = "{{ exec(command='echo \${MISE_AUTO_INSTALL-on} \${MISE_ENABLE_TOOLS-everything} >> $WORK/asked') }}"
+
+[tools]
+jq = "1.7.1"
+TOML
+TOOLS=yq in_project Delta "" true
+expect "search: reading the configs can't install a tool, even from a template" "false everything" "$(sort -u "$WORK/asked")"
 printf '[tools]\njq = "1.7.1"\n' > database/Epsilon/.config/mise/conf.d/extra.toml
 echo "shellcheck 0.10.0" > database/Epsilon/.tool-versions
 expect "search: the project's own configs, under any of mise's names" "jq=1.7.1 shellcheck=0.10.0 yq=4.53.6" "$(TOOLS=yq pins Epsilon "")"
@@ -1158,6 +1175,33 @@ printf '[tools]\nyq = "4.40.1"\njq = "1.7.1"\n' > "$WORK/outside/mise.toml"
 ln -s "$WORK/outside" database/Linked
 expect "search: a folder that's a symlink to outside the repository has only its own config" "jq=1.7.1 yq=4.40.1" "$(TOOLS="yq gum dotnet" pins Linked "")"
 rm -rf database/Delta database/Epsilon database/Linked
+
+# A runtime only a parent pins, which the project's own tool needs
+mkdir -p database/Runtimes/App
+cat > database/Runtimes/mise.toml << 'TOML'
+[tools]
+dotnet = "10.0.401"
+go = "1.25.0"
+node = "22.14.0"
+ruby = "3.4.4"
+rust = "1.88.0"
+uv = "0.8.0"
+TOML
+while read -r tool runtime; do
+  printf '[tools]\n"%s" = "1.0.0"\n' "$tool" > database/Runtimes/App/mise.toml
+  expect "search: a project's own ${tool%%:*}: tool brings the parent's ${runtime%%=*}, and no other" \
+    "$(printf '%s\n' "$tool=1.0.0" "$runtime" yq=4.53.6 | jq -Rrs 'split("\n") | map(select(. != "")) | sort | join(" ")')" \
+    "$(TOOLS=yq pins Runtimes/App "")"
+done << 'CASES'
+cargo:example rust=1.88.0
+dotnet:example dotnet=10.0.401
+gem:example ruby=3.4.4
+go:example.com/tool go=1.25.0
+npm:example node=22.14.0
+pipx:example uv=0.8.0
+pypi:example uv=0.8.0
+CASES
+rm -r database/Runtimes
 
 # mise-config instead: that file, and no search
 expect "mise-config: the shared file alone, not the root's or the global config" "dotnet=10.0.401 yq=4.53.6" "$(TOOLS="dotnet yq node deno" pins Alpha database/mise.toml)"
@@ -1172,6 +1216,13 @@ mkdir -p database/Gamma/ci
 cp database/mise.toml database/Gamma/ci/tools.toml
 expect "mise-config: a file somewhere in the project's folder isn't" "dotnet=9.0.100 jq=1.7.1 yq=4.44.1" "$(TOOLS=yq pins Gamma database/Gamma/ci/tools.toml)"
 rm -r database/Gamma/ci
+mv database/Gamma/mise.toml .github/gamma.toml
+ln -s ../../.github/gamma.toml database/Gamma/mise.toml
+for config in database/Gamma/mise.toml .github/gamma.toml; do
+  expect "mise-config: the project's own file is its own when it's a symlink too, named as ${config}" "dotnet=9.0.100 jq=1.7.1 yq=4.44.1" "$(TOOLS=yq pins Gamma "$config")"
+done
+rm database/Gamma/mise.toml
+mv .github/gamma.toml database/Gamma/mise.toml
 expect "mise-config: config_root in the file is its own folder, as it is locally" "$REPO/database" \
   "$(in_project Alpha database/mise.toml "$REAL_MISE" env --json 2> "$WORK/log" | jq -r .CONFIG_ROOT)"
 
@@ -1238,6 +1289,12 @@ expect_refused "setup: mise-config, nor is one only the global config pins" "Not
 expect_refused "setup: module only, the message is the old one" \
   "database/Beta's mise config doesn't pin: yq. The enabled checks need them; add them there (e.g. 'mise use yq@<version>'), or turn those checks off. Tools pinned in parent directories, like the repository root, aren't used." \
   "$MISE_INSTALL" "${SETUP[@]}" WORKING_DIR=database/Beta REQUIRED_TOOLS="dotnet yq"
+expect_refused "setup: a failed install says what to check, a missing runtime too" \
+  "mise install failed in database/Beta. Check each tool and version in database/Beta/mise.toml, database/mise.toml, mise.toml exists ('mise ls-remote <tool>'). If its message says a command wasn't found, pin the tool that has it (e.g. node, python or go) in database/Beta/mise.toml: the job installs only its own tools from any other config." \
+  "$MISE_INSTALL" "${SETUP[@]}" INSTALL=true STUB_INSTALL_EXIT=1 SEARCH_PARENTS=true WORKING_DIR=database/Beta REQUIRED_TOOLS=dotnet
+run "$MISE_INSTALL" "${SETUP[@]}" INSTALL=true STUB_INSTALL_EXIT=1 WORKING_DIR=database/Beta REQUIRED_TOOLS=dotnet
+expect "setup: module only, the message is the old one after a failed install" "1 true" \
+  "$status $(grep -q "mise install failed in database/Beta. Check each tool and version in its mise config exists ('mise ls-remote <tool>')\.$" "$WORK/log" && echo true)"
 printf '[tools]\n"aqua:mikefarah/yq" = "4.53.6"\ndotnet = "10.0.401"\n' > .github/alias.toml
 expect_refused "setup: a tool pinned only under another name says which name to use" \
   "Not pinned for database/Alpha: yq. Read: .github/alias.toml. Pin it in one of them, under that name, e.g. 'mise use --path .github/alias.toml yq@<version>'." \
@@ -1352,21 +1409,22 @@ expect "preflight: added twice, mise-config, the project and its profile count" 
   "$(stale database/mise.toml "$paths" "$CONFIG") $(stale database/Alpha/x.sql "$paths" "$CONFIG") $(stale database/Alpha/deployments/dev.publish.xml "$paths" "$CONFIG")"
 expect "preflight: ... and another deployment's profile still doesn't" "false" "$(stale database/Alpha/deployments/prod.publish.xml "$paths" "$CONFIG")"
 
-# Without mise-config, the apply's check watches what the search could read
+# The apply's check also watches what mise's search could read
 SEARCH=(SEARCH_PARENTS=true WORKING_DIR=database/Alpha)
-# Every name mise documents ("Config file locations"), and the two other
+# Every name mise documents ("Config file locations"), and the other
 # files it reads beside them
 CONFIG_NAMES="mise.toml .mise.toml mise.local.toml .mise.local.toml mise/config.toml mise/conf.d/a.toml
   .mise/config.toml .mise/conf.d/a.toml .config/mise.toml .config/mise.local.toml .config/mise/mise.toml
   .config/mise/config.toml .config/mise/config.local.toml .config/mise/conf.d/a.toml .tool-versions"
-ENV_NAMES="mise.ci.toml .mise.ci.toml mise.ci.local.toml mise/config.ci.toml .mise/config.ci.toml .config/mise.ci.toml .config/mise/config.ci.toml .miserc.toml .config/miserc.toml"
+ENV_NAMES="mise.ci.toml .mise.ci.toml mise.ci.local.toml mise/config.ci.toml .mise/config.ci.toml .config/mise.ci.toml .config/mise/config.ci.toml .miserc.toml .miserc.local.toml .config/miserc.toml"
 missed=""
 while IFS= read -r name; do
-  for folder in database/ ""; do
-    [ "$(stale "${folder}${name}" database/Alpha "${SEARCH[@]}")" = true ] || missed+=" ${folder}${name}"
+  for folder in database/Alpha/ database/ ""; do
+    [ "$(stale "${folder}${name}" database/Alpha/Tables "${SEARCH[@]}")" = true ] || missed+=" ${folder}${name}"
   done
+  [ "$(stale "database/Alpha/$name" database/Alpha/Tables "${SEARCH[@]}" "$CONFIG")" = true ] || missed+=" ${name} with mise-config"
 done < <(list_items "$CONFIG_NAMES $ENV_NAMES")
-expect "preflight: search, any config in any folder above the project counts, though none of these exist here" "" "$missed"
+expect "preflight: search, any config in the project's folder or one above counts, though none of these exist here" "" "$missed"
 missed=""
 mkdir "$WORK/names"
 while IFS= read -r name; do
@@ -1383,10 +1441,13 @@ done
 expect "preflight: search, the given paths still count" "true" "$(stale database/Alpha/x.sql database/Alpha "${SEARCH[@]}")"
 expect "preflight: search, a ! entry doesn't hide a parent's config" "true true" \
   "$(stale mise.toml '** !mise.toml !database/**' "${SEARCH[@]}") $(stale database/mise.toml '** !mise.toml !database/**' "${SEARCH[@]}")"
-expect "preflight: search, a project at the root has nothing above it" "false true" \
-  "$(stale mise.toml src SEARCH_PARENTS=true WORKING_DIR=.) $(stale src/x.sql src SEARCH_PARENTS=true WORKING_DIR=.)"
+expect "preflight: ... nor the project's own, with mise-config too" "true true" \
+  "$(stale database/Alpha/mise.toml '** !**/mise.toml' "${SEARCH[@]}") $(stale database/Alpha/mise.toml '** !**/mise.toml' "${SEARCH[@]}" "$CONFIG")"
+expect "preflight: search, a project at the root has only its own config" "true false true" \
+  "$(stale mise.toml src SEARCH_PARENTS=true WORKING_DIR=.) $(stale database/mise.toml src SEARCH_PARENTS=true WORKING_DIR=.) $(stale src/x.sql src SEARCH_PARENTS=true WORKING_DIR=.)"
 expect "preflight: without the search (the other areas), no parent counts" "false false" \
   "$(stale mise.toml database/Alpha WORKING_DIR=database/Alpha) $(stale database/mise.toml database/Alpha WORKING_DIR=database/Alpha)"
+expect "preflight: ... nor the module's own config, if the paths leave it out" "false" "$(stale database/Beta/mise.toml database/Beta/Tables WORKING_DIR=database/Beta)"
 expect "preflight: with mise-config, no parent but it counts" "false true" \
   "$(stale mise.toml database/Alpha "${SEARCH[@]}" "$CONFIG") $(stale database/mise.toml database/Alpha "${SEARCH[@]}" "$CONFIG")"
 mkdir -p links/Alpha

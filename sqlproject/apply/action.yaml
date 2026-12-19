@@ -41,8 +41,8 @@ inputs:
       Repository paths the plan depends on, space- or newline-separated: a
       change to any of them on the target branch since the plan makes it
       stale; an entry starting with ! excludes what it matches. Default: the
-      working directory. mise-config, or without it any mise config in the
-      folders above the project, is always added.
+      working directory. Every mise config the project reads is always added:
+      its own, and mise-config or those in the folders above it.
     required: false
     default: ""
   sql-user:

@@ -166,11 +166,11 @@ equal `mise.toml` files, and a version bump was an edit to each.
 - **Only the tools a job needs,** from outside the project folder: a big
   repository's root may pin dozens. `scope_mise_to_job` sets
   `MISE_ENABLE_TOOLS` to the job's tools, plus all the project's own configs
-  pin, plus what those need to install (`uv`, `dotnet`). mise then ignores
-  every other tool, and the environment beats any config's `[settings]`.
-  `mise install <tool>` alone isn't enough: `mise exec` installs whatever
-  configured tool is missing. So each script names its tools, the same as its
-  job's `required-tools` (a test compares them).
+  pin, plus the runtime those need by their prefix (`uv`, `dotnet`, `node` and
+  so on). mise then ignores every other tool, and the environment beats any
+  config's `[settings]`. `mise install <tool>` alone isn't enough: `mise exec`
+  installs whatever configured tool is missing. So each script names its
+  tools, the same as its job's `required-tools` (a test compares them).
 - **`mise-config` replaces the search** with one named file, relative to the
   repository root, for pins that mise wouldn't find, or to leave the root's
   config out. The project's own config still wins tool by tool.
@@ -188,8 +188,9 @@ equal `mise.toml` files, and a version bump was an edit to each.
   folders above it are read, and they can already change the workflow.
 - **They make plans stale,** whatever `preflight-paths` says: another SDK can
   build another dacpac, and another SqlPackage can plan differently. The
-  apply's stale-plan check adds every name mise reads, in each folder above
-  the project, whether the file exists or not: one added since the plan
+  apply's stale-plan check adds every name mise reads, in the project's
+  folder and each one above it (with `mise-config`, that file and the
+  project's folder), whether the file exists or not: one added since the plan
   counts. It's there, not in `deployments.sh`, so that callers of
   `sqlproject-deploy.yaml` or `sqlproject/apply` alone get it too.
 - **The base-commit build** does the same search inside the base's checkout,

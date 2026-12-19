@@ -459,7 +459,7 @@ scope_mise_to_module() {
 # them or there are none, with what's wrong in JOB_MISE_PROBLEM.
 # Usage: scope_mise_to_job "<repository root>" "<shared config, or empty>" "<mise tool name>"...
 scope_mise_to_job() {
-  local root="$1" shared_config="$2" own_shared=false dir label searched configs tools
+  local root="$1" shared_config="$2" own_shared=false dir label searched file configs tools
   shift 2
   require_tool jq
   JOB_MISE_CONFIGS=""
@@ -477,10 +477,13 @@ scope_mise_to_job() {
     MISE_GLOBAL_CONFIG_ROOT="$(dirname "$shared_config")"
     export MISE_GLOBAL_CONFIG_ROOT
     MISE_TRUSTED_CONFIG_PATHS+=":${shared_config}"
-    # It may be the project's own config too, which pins for the project
-    if [[ "$shared_config" == "$dir"/* ]] && is_mise_config_name "${shared_config#"$dir"/}"; then
-      own_shared=true
-    fi
+    # It may be the project's own config too (or what that's a symlink to),
+    # which pins for the project
+    while IFS= read -r file; do
+      if [ "$file" -ef "$shared_config" ]; then
+        own_shared=true
+      fi
+    done < <(mise_config_files)
   else
     searched="$(mise_search_folders "$root" "$dir" | sed 's/^\.$/the repository root/' | paste -sd, - | sed 's/,/, /g')"
     if [[ "$dir" == "$root"/* ]]; then
@@ -489,10 +492,10 @@ scope_mise_to_job() {
     fi
   fi
 
-  # Already limited here, so that asking can't install anything
-  MISE_ENABLE_TOOLS="$(mise_tool_list "$@")"
-  export MISE_ENABLE_TOOLS
-  if ! configs="$(mise config ls --json)"; then
+  # Without a list of tools: it would hide a project's pins in files like
+  # .nvmrc. Asking installs nothing by itself, but a template in a config can
+  # run `mise exec`, which would.
+  if ! configs="$(env -u MISE_ENABLE_TOOLS MISE_AUTO_INSTALL=false mise config ls --json)"; then
     JOB_MISE_PROBLEM="mise couldn't read the configs for ${label} (its message is above). Fix what it names. Searched: ${searched}. To try it, run 'mise config ls' in ${label}."
     return 1
   fi
@@ -502,17 +505,25 @@ scope_mise_to_job() {
     return 1
   fi
   tools="$(jq -r --arg dir "$dir/" --arg shared "$shared_config" --argjson own_shared "$own_shared" '
-    .[] | select(.path | startswith($dir)) | select(.path != $shared or $own_shared) | .tools[]' <<< "$configs")"
+    .[] | select(if .path == $shared then $own_shared else .path | startswith($dir) end) | .tools[]' <<< "$configs")"
   MISE_ENABLE_TOOLS="$(mise_tool_list "$@" "$tools")"
+  export MISE_ENABLE_TOOLS
 }
 
-# Print MISE_ENABLE_TOOLS's value for a list of tools: them, and the tools
-# mise needs to install them. Usage: mise_tool_list "<names, one per line>"...
+# Print MISE_ENABLE_TOOLS's value for a list of tools: them, and the runtime
+# mise needs to install or run those from a package registry (by their prefix,
+# https://mise.jdx.dev/dev-tools/backends/; azure-cli is short for a pypi:
+# one). Any other that needs a runtime must be pinned with it, in the project's
+# own config. Usage: mise_tool_list "<names, one per line>"...
 mise_tool_list() {
   printf '%s\n' "$@" | awk '
     NF { print }
+    /^cargo:/ { print "rust" }
     /^dotnet:/ { print "dotnet" }
-    $0 == "azure-cli" || /^pipx:/ { print "uv" }' | LC_ALL=C sort -u | paste -sd, -
+    /^gem:/ { print "ruby" }
+    /^go:/ { print "go" }
+    /^npm:/ { print "node" }
+    /^(pypi|pipx):/ || $0 == "azure-cli" { print "uv" }' | LC_ALL=C sort -u | paste -sd, -
 }
 
 # Print the folders mise reads for a project without a shared config, one per
@@ -535,55 +546,54 @@ mise_search_folders() {
 # Print the names mise reads a config by in each folder it searches, as globs
 # relative to the folder (https://mise.jdx.dev/configuration.html, "Config
 # file locations"), with .tool-versions, the variants for an environment
-# (mise.ci.toml) and the file that can pick one (.miserc.toml)
+# (mise.ci.toml) and the files that can pick one (.miserc.toml)
 mise_config_names() {
   local dir
-  printf '%s\n' .tool-versions .miserc.toml .config/miserc.toml
+  printf '%s\n' .tool-versions .miserc{,.local}.toml .config/miserc.toml
   printf '%s\n' {,.,.config/,.config/mise/}mise{,".*"}.toml
   for dir in mise .mise .config/mise; do
     printf '%s\n' "$dir"/config{,".*"}.toml "$dir/conf.d/*.toml"
   done
 }
 
-# Succeed if a path, relative to a folder, is one mise reads there as a config
-is_mise_config_name() {
-  local name regex
+# Print the files in the current directory that have one of those names
+mise_config_files() {
+  local name
   while IFS= read -r name; do
-    regex="$(glob_to_regex "$name")"
-    if [[ "$1" =~ $regex ]]; then
-      return 0
-    fi
+    compgen -G "$name" || true
   done < <(mise_config_names)
-  return 1
 }
 
 # Print the entries that make the stale-plan check (apply-preflight.sh) watch
-# what mise's search reads for a project (scope_mise_to_job): in each folder
-# above the project's, up to the repository root (the current directory),
-# every name a config can have, whether the file exists or not, so one added
-# or deleted since the plan counts. Also the file any of them, or one of the
-# project's own, leads to when it's a symlink. Put them last in the list, as
-# with shared_mise_config_entries.
+# what mise's search reads for a project (scope_mise_to_job): in its folder
+# and, unless SHARED_MISE_CONFIG takes their place, each one above it up to
+# the repository root (the current directory), every name a config can have,
+# whether the file exists or not, so one added or deleted since the plan
+# counts. Also the file any of them leads to when it's a symlink. Put them
+# last in the list, as with shared_mise_config_entries.
 # Usage: searched_mise_config_entries "<project folder>"
 searched_mise_config_entries() {
-  local root dir folder own=true prefix name file real
+  local root dir folders folder prefix name file real
   root="$(pwd -P)"
   dir="$(cd "$1" 2> /dev/null && pwd -P)" || dir="$root/$(normalize_path "$1")" || return 0
   [[ "$dir" == "$root" || "$dir" == "$root"/* ]] || return 0
+  folders="$(mise_search_folders "$root" "$dir")"
+  if [ -n "${SHARED_MISE_CONFIG:-}" ]; then
+    folders="${folders%%$'\n'*}" # the first is the project's
+  fi
   while IFS= read -r folder; do
     prefix="${folder}/"
     [ "$folder" != "." ] || prefix=""
     while IFS= read -r name; do
-      $own || echo "${prefix}${name}"
-      while IFS= read -r file; do
-        real="$(realpath "$root/${prefix}${file}" 2> /dev/null)" || continue
-        if [[ "$real" == "$root"/* && "$real" != "$root/${prefix}${file}" ]]; then
-          echo "${real#"$root"/}"
-        fi
-      done < <(cd "$root/$folder" 2> /dev/null && compgen -G "$name")
+      echo "${prefix}${name}"
     done < <(mise_config_names)
-    own=false
-  done < <(mise_search_folders "$root" "$dir") | tr ' \t!#' '????' | LC_ALL=C sort -u
+    while IFS= read -r file; do
+      real="$(realpath "$root/${prefix}${file}" 2> /dev/null)" || continue
+      if [[ "$real" == "$root"/* ]]; then
+        echo "${real#"$root"/}"
+      fi
+    done < <(cd "$root/$folder" 2> /dev/null && mise_config_files)
+  done <<< "$folders" | tr ' \t!#' '????' | LC_ALL=C sort -u
 }
 
 ensure_mise() {

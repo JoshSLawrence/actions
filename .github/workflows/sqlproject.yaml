@@ -219,9 +219,9 @@ on:
         description: >-
           Paths (or globs) every deployment's plan depends on (default: the working
           directory; each deployment's own profile is added, and the other
-          profiles left out). mise-config, or without it any mise config in the
-          folders above the project, is always added. A change to any on the
-          target branch since the plan makes it stale.
+          profiles left out). Every mise config the project reads is always added:
+          its own, and mise-config or those in the folders above it. A change to
+          any on the target branch since the plan makes it stale.
         type: string
         default: ""
       # --- Cloud auth -----------------------------------------------------------

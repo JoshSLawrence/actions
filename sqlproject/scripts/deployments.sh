@@ -34,7 +34,8 @@
 #                        relative to the repository root (default: none:
 #                        its own, and those of the folders above it). Added
 #                        to every deployment's preflight paths; the apply's
-#                        stale-plan check adds the folders' by itself.
+#                        stale-plan check adds the project's own and the
+#                        folders' by itself.
 #
 # Outputs:
 #   matrix       - {"deployment": [{name, profile, variables,

@@ -133,9 +133,9 @@ sqlproject-deploy.yaml                   plan ──> apply (after approval)
   with nothing to do asks for no approval. After the environment's approval
   it:
   1. refuses a stale plan: the PR moved on, or the project's files changed
-     on the target branch since (a mise config above the project, or
-     `mise-config`, counts; a sibling deployment's profile does not), or the
-     target branch was rewritten;
+     on the target branch since (every mise config it reads counts; a
+     sibling deployment's profile does not), or the target branch was
+     rewritten;
   2. checks the plan's SHA-256;
   3. plans again against the live database and refuses if the report is not
      the reviewed one, or the database was created or dropped since: someone
@@ -250,24 +250,39 @@ runner's global config (your own machine's mise reads both).
 - From the configs above it, or `mise-config`: only what the job needs, so a
   root `mise.toml` may pin as much as it likes. That is `dotnet` to build;
   `dotnet`, `dotnet:microsoft.sqlpackage` and `yq` to plan and publish, with
-  `azure-cli` for Entra ID; and what those need to install: `uv` for
-  `azure-cli`, `dotnet` for a .NET tool. A build target that runs any other
-  tool doesn't find it, even if the root pins it.
+  `azure-cli` for Entra ID. A build target that runs any other tool doesn't
+  find it, even if the root pins it.
+- The runtime any of those needs, whichever config pins it:
+
+  | Tool | Runtime |
+  | --- | --- |
+  | `cargo:…` | `rust` |
+  | `dotnet:…` | `dotnet` |
+  | `gem:…` | `ruby` |
+  | `go:…` | `go` |
+  | `npm:…` | `node` |
+  | `pypi:…`, `pipx:…`, `azure-cli` | `uv` |
+
+  If the project pins any other tool that needs a runtime, or one of these by
+  a short name, pin the runtime in the project's own file too.
 
 This list is the workflow's: a config's own `enable_tools` and
-`disable_tools` settings don't change it.
+`disable_tools` settings don't change it, except that they can leave out a
+pin from a version file, such as `.nvmrc`.
 
 **Everything else in those files applies too:** `[env]`, `[vars]`,
 `[settings]`, hooks and `min_version`, from the repository root down, for
 every tool the jobs run. An `[env]` in the root's `mise.toml` reaches `dotnet
-build` and SqlPackage. A file mise can't read, or a `min_version` newer than
-`mise-version`, fails the run.
+build` and SqlPackage. A parent's `[env]` that runs a tool pinned there won't
+find it; `mise-config` is the way around that. A file mise can't read, or a
+`min_version` newer than `mise-version`, fails the run.
 
 **Changing one of those files** can change a plan, so it makes the pending
-plans of every project below it stale, whatever `preflight-paths` says. So
-does adding or deleting one. Other files they lead to aren't watched: a
-`mise.lock`, a file an `[env]` loads, a `global.json` above the project. Pin
-exact versions, and add such files to `preflight-paths`.
+plans of every project that reads it stale, the project's own file included,
+whatever `preflight-paths` says. So does adding or deleting one. Other files
+they lead to aren't watched: a `mise.lock`, a file an `[env]` loads, a
+`global.json` above the project. Pin exact versions, and add such files to
+`preflight-paths`.
 
 **If the caller decides which projects run,** it must watch the parents'
 configs too: add them to the workflow's `paths`, and to any script or job
@@ -297,7 +312,8 @@ repository root's `[env]` and settings out of the jobs.
   (through a symlink too) fails the run before any tool is installed.
 - **On your machine** mise doesn't know about the input: it finds only a
   `mise.toml` (or another of its names) in a folder above the project.
-- **Stale plans and path filters:** the same as above, for that one file.
+- **Stale plans and path filters:** the same as above, for that file and the
+  project's own.
 - **The deployment-scripts comparison** uses the base commit's copy of the
   file. When the base has none yet, it searches as if `mise-config` weren't
   set.
@@ -315,10 +331,11 @@ has mise configs above the project:
 - a tool missing from the project's config may now come from them, where it
   was an error before.
 
-Whatever is above it, the project's own `enable_tools` and `disable_tools`
-settings no longer have a say, and the deployment scripts count as changed
-when the base commit pins no `dotnet` for the project (it was built with any
-`dotnet` the runner had).
+Whatever is above it, a change to the project's own config makes pending plans
+stale even if `preflight-paths` leaves it out, its `enable_tools` and
+`disable_tools` settings no longer have a say, and the deployment scripts
+count as changed when the base commit pins no `dotnet` for the project (it was
+built with any `dotnet` the runner had).
 
 To keep the folders above out, point `mise-config` at the project's own
 `mise.toml`.
@@ -379,7 +396,7 @@ accept spaces or newlines. `{deployment}` is replaced where noted.
 | `apply` | `true` | Include the apply job (`false` = plan only) |
 | `apply-from-pr` | `true` | Publish from the PR before merge; `false` = on the default branch only (add a `push` trigger) |
 | `apply-environment` | none | Environment with required reviewers; `{deployment}`; required with `apply` |
-| `preflight-paths` | working directory | What plans depend on; each profile and the mise configs above the project (or `mise-config`) are added, the other profiles left out |
+| `preflight-paths` | working directory | What plans depend on; each profile and every mise config the project reads are added, the other profiles left out |
 | `runs-on` | `ubuntu-latest` | Runner of every job without its own: a label, or JSON (below) |
 | `build-runs-on` | `runs-on` | Runner of the build job |
 | `plan-runs-on` | `runs-on` | Runner of each deployment's plan job; must reach the database |
@@ -426,8 +443,8 @@ with or without labels:
 `sqlproject-deploy.yaml` is the building block: plan and apply of one
 deployment, taking a `dacpac-artifact` (sqlproject/build's output) and the
 deployment's resolved `profile`. Called directly, its `preflight-paths` gets
-only the mise configs above the project (or `mise-config`) added: if you set
-it, include the profile.
+only the mise configs the project reads added: if you set it, include the
+profile.
 
 ## Deploy modes
 
