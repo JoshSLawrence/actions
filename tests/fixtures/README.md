@@ -37,6 +37,8 @@ and the SQL project one is built and planned against a baseline dacpac.
   `ci/engine.publish.xml` is for the engine test, which publishes it to a
   SQL Server container.
 - [`sqlproject/shared-config`](sqlproject/shared-config/): a project,
-  `Alpha`, deliberately without a `mise.toml`: its call passes the folder's
-  `mise.toml` as `mise-config`. CI plans it offline against `basic`'s
+  `Alpha`, deliberately without a `mise.toml`: one call passes the folder's
+  `mise.toml` as `mise-config`, another leaves it to mise's search. It also
+  pins a version of a tool that doesn't exist, which only a job that installs
+  more than it needs would notice. CI plans both offline against `basic`'s
   baseline.

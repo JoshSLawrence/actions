@@ -1,9 +1,14 @@
-# The tools of every SQL project in this folder: CI passes this file as
-# mise-config. A project that needs another version of one tool would pin
-# just that one in a mise.toml of its own.
+# The tools of every SQL project in this folder. CI finds this file in two
+# ways: one job names it as mise-config, another leaves it to mise's search.
+# A project that needs another version of one tool would pin just that one in
+# a mise.toml of its own.
 [tools]
 azure-cli = "2.90.0"
 dotnet = "10.0.401"
 "dotnet:microsoft.sqlpackage" = "170.5.96"
 uv = "0.12.19"
 yq = "4.53.6"
+
+# No SQL job needs shfmt, so none may install it: this version doesn't exist,
+# which fails any job that tries ('mise install' here fails too, on purpose)
+shfmt = "0.0.1"
