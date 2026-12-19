@@ -4,9 +4,10 @@ description: >-
   decides whether its pre- and post-deployment scripts count as a change
   (a deployment report never shows them) by comparing them with a build of
   the base commit. Runs offline, with no credentials, so it's safe on PRs
-  from forks. Run shared/setup first, with dotnet pinned in the project's
-  mise.toml. A commit SHA as scripts-base needs a checkout with that commit
-  (fetch-depth 0). Upload dacpac-dir as an artifact for sqlproject/plan.
+  from forks. Run shared/setup first (search-parents true), with dotnet
+  pinned in the project's mise.toml, one above it, or mise-config. A commit
+  SHA as scripts-base needs a checkout with that commit (fetch-depth 0).
+  Upload dacpac-dir as an artifact for sqlproject/plan.
 
 inputs:
   working-directory:
@@ -33,6 +34,13 @@ inputs:
     description: "When pre/post-deployment scripts count as a change: changed (they differ from the base build) or always."
     required: false
     default: changed
+  mise-config:
+    description: >-
+      The mise config to read instead of the parent folders', as given to
+      shared/setup, relative to the repository root. Default: mise's own
+      search, up to the repository root (shared/setup's search-parents).
+    required: false
+    default: ""
   scripts-base:
     description: "A commit SHA to build and compare the deployment scripts with, or none (then they count as changed)."
     required: false
@@ -75,6 +83,7 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../scripts/build.sh"'
       env:
         WORKING_DIR: ${{ inputs.working-directory }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
         OUTPUT_DIR: ${{ inputs.output-dir || format('{0}/sqlproject-dacpac', runner.temp) }}
         DEPLOYMENT_SCRIPTS: ${{ inputs.deployment-scripts }}
         SCRIPTS_BASE: ${{ inputs.scripts-base }}

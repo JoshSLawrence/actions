@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fixture deployment: dev. The server is fake and never contacted (CI plans
+  against basic/ci/baseline.dacpac).
+-->
+<Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <TargetDatabaseName>sqldb-alpha-dev</TargetDatabaseName>
+    <TargetConnectionString>Data Source=sql-fixture-dev.database.windows.net;Encrypt=True</TargetConnectionString>
+    <IncludeTransactionalScripts>True</IncludeTransactionalScripts>
+    <ScriptDatabaseOptions>False</ScriptDatabaseOptions>
+  </PropertyGroup>
+</Project>

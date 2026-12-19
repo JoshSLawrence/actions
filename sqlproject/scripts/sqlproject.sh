@@ -14,8 +14,9 @@
 # A deployment is the project's dacpac x one publish profile
 # (deployments/<name>.publish.xml). The profile names the server and the
 # database; the deployment is named after the file. Everything that runs a
-# tool goes through `mise exec`, scoped to the project's own mise.toml
-# (cd_working_dir), so tools pinned anywhere else are never used.
+# tool goes through `mise exec`, scoped to the tools the script names
+# (cd_working_dir_for_tools), pinned in the project's own mise.toml, in one
+# above it in the repository, or in the shared one the call names.
 
 # The owner of each deploy property the workflow's inputs control, so a
 # profile or the properties input can't set it behind the caller's back

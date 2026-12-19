@@ -3,9 +3,11 @@ description: >-
   Installs mise, then runs mise install in one directory (an OpenTofu root
   module, a factory or workspace folder): exactly the tools its own mise
   config pins (its mise.toml), nothing from parent directories such as the
-  repository root, or from global config. Fails, listing them all, if a
-  tool the job needs isn't pinned (or, with install false, only checks
-  that).
+  repository root, or from global config. For a SQL project, search-parents
+  reads the configs above it too, or mise-config names one file to read
+  instead; only the tools the job needs are installed from those. Fails,
+  listing them all, if a tool the job needs isn't pinned (or, with install
+  false, only checks that).
 
 inputs:
   working-directory:
@@ -15,9 +17,26 @@ inputs:
   required-tools:
     description: >-
       mise tools the job needs, space- or newline-separated (e.g. opentofu,
-      tflint, trivy, node, azure-cli). They must be pinned in the
-      directory's mise config; this only checks, it never adds tools.
+      tflint, trivy, node, azure-cli). They must be pinned, under these
+      names, in the directory's mise config (or, with search-parents or
+      mise-config, in one of those); this only checks, it never adds tools.
     required: true
+  mise-config:
+    description: >-
+      For the sqlproject actions: a mise config the directory shares with
+      others, relative to the repository root, read instead of its parents'.
+      The directory's own, if any, wins tool by tool. Pass the same one to
+      every action of the job that runs a tool.
+    required: false
+    default: ""
+  search-parents:
+    description: >-
+      "true" for the sqlproject actions, which read a project's tools this
+      way: also read the mise configs of the directories above it, up to the
+      repository root, the nearest winning (mise's own search). The other
+      areas' actions read only the directory's own, so leave it off for them.
+    required: false
+    default: "false"
   mise-version:
     description: >-
       mise version to install (default: 2026.9.12). Pinned rather than latest
@@ -42,10 +61,11 @@ runs:
     # Only installs mise itself: tools are installed next, scoped to the
     # directory. mise-action also trusts every mise config under the
     # workspace (MISE_TRUSTED_CONFIG_PATHS) for its own steps; the scripts
-    # override that with just the directory itself (scope_mise_to_module),
-    # so only its own mise config is trusted when tools run. Its env/PATH
-    # export is off because it would read configs above the directory; the
-    # scripts run tools with `mise exec`, which applies the directory's [env].
+    # override that with what they read: just the directory itself, or what
+    # search-parents and mise-config add (scope_mise_to_module and
+    # scope_mise_to_job). Its env/PATH export is off because it would read
+    # every config above the directory; the scripts run tools with
+    # `mise exec`, which applies the [env] of the configs they read.
     - name: Install mise
       uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
       with:
@@ -66,4 +86,6 @@ runs:
         WORKING_DIR: ${{ inputs.working-directory }}
         REQUIRED_TOOLS: ${{ inputs.required-tools }}
         INSTALL: ${{ inputs.install }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
+        SEARCH_PARENTS: ${{ inputs.search-parents }}
         MISE_GITHUB_TOKEN: ${{ inputs.github-token }}

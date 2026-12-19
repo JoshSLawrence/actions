@@ -4,8 +4,8 @@ description: >-
   its deployments -- one per publish profile matching `deployments` -- into a
   matrix, each with its profile, SQLCMD variables, environments and
   preflight paths. Then checks the GitHub environments exist. Run
-  shared/setup first, with yq pinned in the project's mise.toml (it reads the
-  profiles).
+  shared/setup first (search-parents true), with yq pinned in the project's
+  mise.toml, one above it, or mise-config (it reads the profiles).
 
 inputs:
   working-directory:
@@ -44,7 +44,7 @@ inputs:
     required: false
     default: ""
   preflight-paths:
-    description: "Paths every deployment's plan depends on (default: the working directory)."
+    description: "Paths every deployment's plan depends on (default: the working directory). mise-config is always added; the apply adds the project's own and its parent folders' mise configs."
     required: false
     default: ""
   apply:
@@ -53,6 +53,13 @@ inputs:
     default: "true"
   target-dacpac:
     description: Plan against this dacpac, relative to the working directory, instead of the database (needs apply false).
+    required: false
+    default: ""
+  mise-config:
+    description: >-
+      The mise config to read instead of the parent folders', as given to
+      shared/setup, relative to the repository root. Default: mise's own
+      search, up to the repository root (shared/setup's search-parents).
     required: false
     default: ""
   github-token:
@@ -83,6 +90,7 @@ runs:
       run: '"${GITHUB_ACTION_PATH}/../scripts/deployments.sh"'
       env:
         WORKING_DIR: ${{ inputs.working-directory }}
+        SHARED_MISE_CONFIG: ${{ inputs.mise-config }}
         DEPLOYMENTS: ${{ inputs.deployments }}
         DEPLOY_MODE: ${{ inputs.deploy-mode }}
         KEEP_OBJECT_TYPES: ${{ inputs.keep-object-types }}

@@ -17,7 +17,9 @@
 # Server container runs the real plan and publish scripts once more. Require
 # "Lint", "E2E OpenTofu", "E2E datafactory / Result", "E2E synapse / Result",
 # "E2E datafactory (Azure) / Result", "E2E sqlproject / Result", "E2E
-# sqlproject truth / Result" and "SQL project engine" in branch protection.
+# sqlproject truth / Result", "E2E sqlproject shared config / Result", "E2E
+# sqlproject parent config / Result" and "SQL project engine" in branch
+# protection.
 
 name: CI
 
@@ -310,6 +312,45 @@ jobs:
       target-dacpac: ci/baseline.dacpac
       deploy-mode: truth
       allow-data-loss: true
+      apply: false
+      runs-on: '["ubuntu-latest"]'
+
+  # A project without a mise.toml: every tool comes from the config in its
+  # parent folder, which mise-config names here and mise's own search finds in
+  # the next job (with this repository's own mise.toml above it). A job that
+  # installs with one but runs with the other fails. That config also pins a
+  # tool no job needs, in a version that doesn't exist: a job that tries to
+  # install it fails too.
+  e2e-sqlproject-shared-config:
+    name: E2E sqlproject shared config
+    uses: $/.github/workflows/sqlproject.yaml
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      working-directory: tests/fixtures/sqlproject/shared-config/Alpha
+      mise-config: tests/fixtures/sqlproject/shared-config/mise.toml
+      stack-name: sqlproject (shared config)
+      deployments: deployments/*.publish.xml
+      target-dacpac: ../../basic/ci/baseline.dacpac
+      apply: false
+      runs-on: '["ubuntu-latest"]'
+
+  e2e-sqlproject-parent-config:
+    name: E2E sqlproject parent config
+    uses: $/.github/workflows/sqlproject.yaml
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      working-directory: tests/fixtures/sqlproject/shared-config/Alpha
+      stack-name: sqlproject (parent config)
+      deployments: deployments/*.publish.xml
+      target-dacpac: ../../basic/ci/baseline.dacpac
       apply: false
       runs-on: '["ubuntu-latest"]'
 

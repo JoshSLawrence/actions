@@ -9,7 +9,12 @@
 # nothing is published.
 #
 # Environment variables:
-#   WORKING_DIR - the SQL project's folder, with its mise.toml (required)
+#   WORKING_DIR - the SQL project's folder (required). Its mise.toml pins
+#                 the tools, or those in the folders above it do
+#   SHARED_MISE_CONFIG
+#               - a mise config the project shares with others, relative to
+#                 the repository root, read instead of the folders above
+#                 (default: none)
 #   PLAN_DIR    - the downloaded plan artifact (default:
 #                 $RUNNER_TEMP/sqlproject-plan)
 #   PLAN_SHA256 - expected digest, from the plan job (required in GitHub
@@ -78,6 +83,17 @@ fi
 server="$(jq -r .server "$TARGET")"
 database="$(jq -r .database "$TARGET")"
 dacpac="$(jq -r .dacpac "$TARGET")"
+log_info "Publishing ${dacpac} to ${database} on ${server}"
+
+# Exactly what the workflow's Set up tools step installs (required-tools)
+tools=(dotnet dotnet:microsoft.sqlpackage yq)
+if [ "$SQL_AUTH" = entra ]; then
+  tools+=(azure-cli)
+fi
+cd_working_dir_for_tools "${tools[@]}"
+for tool in "${tools[@]}"; do
+  require_mise_tool "$tool"
+done
 
 # Defense in depth: the plan job fails a plan with possible data loss that
 # isn't allowed, so none should get here
@@ -85,15 +101,6 @@ planned_json="$(sql_report_json "$PLAN_DIR/deploy/deploy-report.xml")" || exit 1
 if [ -n "$(sql_data_loss "$planned_json")" ] && [ "$(jq -r .allow_data_loss "$TARGET")" != true ]; then
   log_error "The plan has possible data loss, and allow-data-loss is off, so it can't be published. Change the project to avoid the loss, or re-run the workflow with allow-data-loss on."
   exit 1
-fi
-log_info "Publishing ${dacpac} to ${database} on ${server}"
-
-cd_working_dir
-require_mise_tool dotnet
-require_mise_tool dotnet:microsoft.sqlpackage
-require_mise_tool yq
-if [ "$SQL_AUTH" = entra ]; then
-  require_mise_tool azure-cli
 fi
 
 mapfile -t common_args < <(sql_common_args "$PLAN_DIR")

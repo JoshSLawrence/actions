@@ -313,17 +313,96 @@ runs_on_problem() {
 
 # --- Working directory and mise -----------------------------------------------
 
-# cd into WORKING_DIR (required) and scope mise to the module (see
-# scope_mise_to_module). "Module" here is whatever directory pins its own
-# tools: an OpenTofu root module, a factory or workspace folder.
-cd_working_dir() {
+# cd into WORKING_DIR (required). The mise scoping is the callers' below.
+enter_working_dir() {
   require_env "WORKING_DIR" "Set the working-directory input to the directory to run in (e.g. the root module or factory folder)."
   if ! cd "${WORKING_DIR}"; then
     log_error "Could not cd into working directory '${WORKING_DIR}' (from $PWD). Check the working-directory input is relative to the repository root and the directory exists."
     exit 1
   fi
   log_info "Working directory: ${WORKING_DIR}"
+}
+
+# cd into WORKING_DIR (required) and scope mise to the module (see
+# scope_mise_to_module). "Module" here is whatever directory pins its own
+# tools: an OpenTofu root module, a factory or workspace folder.
+cd_working_dir() {
+  enter_working_dir
   scope_mise_to_module
+}
+
+# Like cd_working_dir, for a script that names the mise tools it needs, as the
+# SQL project ones do: the mise configs in the folders above count too, or the
+# one SHARED_MISE_CONFIG names (see scope_mise_to_job).
+# Usage: cd_working_dir_for_tools "<mise tool name>"...
+cd_working_dir_for_tools() {
+  local root shared_config
+  root="$(pwd -P)"
+  shared_config="$(shared_mise_config_path)" || {
+    log_error "$shared_config"
+    exit 1
+  }
+  enter_working_dir
+  scope_mise_to_job "$root" "$shared_config" "$@" || {
+    log_error "$JOB_MISE_PROBLEM"
+    exit 1
+  }
+  log_info "mise configs, the nearest first: ${JOB_MISE_CONFIGS}"
+}
+
+# Print the absolute path of the mise config the call's projects share, which
+# SHARED_MISE_CONFIG (the mise-config input) names relative to the current
+# directory, the repository root. Nothing if it's empty. If it doesn't name a
+# file in the repository, print what's wrong instead and fail: mise ignores a
+# global config that doesn't exist without a word, so nothing else would
+# notice. (Not named MISE_*: mise reads those as its own settings.)
+shared_mise_config_path() {
+  local input="${SHARED_MISE_CONFIG:-}" path="" real=""
+  local outside="mise-config '${input}' climbs out of the repository. Use a path relative to the repository root."
+  if [ -z "$input" ]; then
+    return 0
+  fi
+  if [[ "$input" == *[$'\n\r']* ]]; then
+    echo "mise-config '${input//[$'\n\r']/ }' has a line break. It names one file: write the path on one line, without a | block."
+    return 1
+  fi
+  if [[ "$input" == /* ]] || ! path="$(normalize_path "$input")"; then
+    echo "$outside"
+    return 1
+  fi
+  if [ -d "$path" ]; then
+    echo "mise-config '${input}' is a folder. Name the file, e.g. ${path}/mise.toml."
+    return 1
+  fi
+  if [ ! -f "$path" ]; then
+    echo "mise-config '${input}' doesn't exist. It's relative to the repository root. Create it (e.g. 'mise use --path ${path} dotnet@<version>'), or clear mise-config to use each project's own mise.toml and its parent folders'."
+    return 1
+  fi
+  # A symlink may point anywhere
+  real="$(realpath "$path")"
+  if [[ "$real" != "$(pwd -P)"/* ]]; then
+    echo "$outside"
+    return 1
+  fi
+  echo "$real"
+}
+
+# Print the entries that make the stale-plan check (apply-preflight.sh) watch
+# the mise config SHARED_MISE_CONFIG names, one per line: the path given and,
+# when that's a symlink, the file it leads to. Nothing if it's empty. Put them
+# last in the list, so no ! entry before them excludes the file. The list
+# splits on whitespace (list_items) and gives a leading ! or # a meaning of
+# its own, so ? (any one character) stands in for those. On a problem, print
+# what's wrong and fail, like shared_mise_config_path.
+shared_mise_config_entries() {
+  local real
+  real="$(shared_mise_config_path)" || {
+    echo "$real"
+    return 1
+  }
+  if [ -n "$real" ]; then
+    printf '%s\n' "$(normalize_path "$SHARED_MISE_CONFIG")" "${real#"$(pwd -P)"/}" | LC_ALL=C sort -u | tr ' \t!#' '????'
+  fi
 }
 
 # Every root module pins its own tools in its own mise config (its
@@ -351,6 +430,172 @@ scope_mise_to_module() {
   export MISE_SYSTEM_CONFIG_FILE="$nowhere/config.toml"
 }
 
+# Scope mise to what a job needs in the current directory, a project folder.
+# Like scope_mise_to_module, with nothing from above the repository root and
+# no global or system config, but the project's own config isn't the only one:
+# - Without a shared config, mise's own search finds the rest: it reads the
+#   project's folder, then each folder above it up to the repository root,
+#   the nearest winning tool by tool. Only the ceiling moves: to the
+#   repository root's parent, since mise doesn't read the ceiling itself.
+#   The whole repository is trusted: a parent's config with an [env] or a
+#   template is an error otherwise. (A project folder that's a symlink to
+#   outside the repository has no parents in it, so it's the only one read.)
+# - With one (the mise-config input; see shared_mise_config_path), there is
+#   no search: the file goes into the global config's slot, so mise layers
+#   the project's own config over it. The global config root makes relative
+#   paths and {{config_root}} in the file mean its own folder, as they do
+#   where mise finds it by itself; it's the home directory otherwise.
+#
+# Those files may pin far more than the job needs, so MISE_ENABLE_TOOLS names
+# the tools mise installs and runs: the ones given, whichever config pins
+# them, and everything the project's own configs pin (how a project asks for
+# an extra tool, e.g. node for a build target), plus what those need to
+# install. mise ignores every other tool, and no config's [settings] can
+# change the list. Every step must set it, not only the one that installs:
+# `mise exec` installs the configured tools that are missing.
+#
+# Sets JOB_MISE_CONFIGS to the configs mise read ("a, b", the nearest first,
+# relative to the repository root), for messages. Fails if mise can't read
+# them or there are none, with what's wrong in JOB_MISE_PROBLEM.
+# Usage: scope_mise_to_job "<repository root>" "<shared config, or empty>" "<mise tool name>"...
+scope_mise_to_job() {
+  local root="$1" shared_config="$2" own_shared=false dir label searched file configs tools
+  shift 2
+  require_tool jq
+  JOB_MISE_CONFIGS=""
+  JOB_MISE_PROBLEM=""
+  root="$(cd "$root" && pwd -P)"
+  dir="$(pwd -P)"
+  label="${dir#"$root"/}"
+  [ "$dir" != "$root" ] || label="the repository root"
+  scope_mise_to_module
+  MISE_CEILING_PATHS="$(dirname "$dir")" # `cd ..` leads elsewhere from a symlinked folder
+  unset MISE_GLOBAL_CONFIG_ROOT
+  if [ -n "$shared_config" ]; then
+    searched="${label}, ${shared_config#"$root"/}"
+    export MISE_GLOBAL_CONFIG_FILE="$shared_config"
+    MISE_GLOBAL_CONFIG_ROOT="$(dirname "$shared_config")"
+    export MISE_GLOBAL_CONFIG_ROOT
+    MISE_TRUSTED_CONFIG_PATHS+=":${shared_config}"
+    # It may be the project's own config too (or what that's a symlink to),
+    # which pins for the project
+    while IFS= read -r file; do
+      if [ "$file" -ef "$shared_config" ]; then
+        own_shared=true
+      fi
+    done < <(mise_config_files)
+  else
+    searched="$(mise_search_folders "$root" "$dir" | sed 's/^\.$/the repository root/' | paste -sd, - | sed 's/,/, /g')"
+    if [[ "$dir" == "$root"/* ]]; then
+      MISE_CEILING_PATHS="$(dirname "$root")"
+      MISE_TRUSTED_CONFIG_PATHS="$root"
+    fi
+  fi
+
+  # Without a list of tools: it would hide a project's pins in files like
+  # .nvmrc. Asking installs nothing by itself, but a template in a config can
+  # run `mise exec`, which would.
+  if ! configs="$(env -u MISE_ENABLE_TOOLS MISE_AUTO_INSTALL=false mise config ls --json)"; then
+    JOB_MISE_PROBLEM="mise couldn't read the configs for ${label} (its message is above). Fix what it names. Searched: ${searched}. To try it, run 'mise config ls' in ${label}."
+    return 1
+  fi
+  JOB_MISE_CONFIGS="$(jq -r --arg root "$root/" '[.[].path | ltrimstr($root)] | join(", ")' <<< "$configs")"
+  if [ -z "$JOB_MISE_CONFIGS" ]; then
+    JOB_MISE_PROBLEM="No mise config for ${label}. Searched: ${searched}. Pin the tools in a mise.toml in one of them, e.g. 'mise use --path ${WORKING_DIR:-.}/mise.toml $(printf '%s@<version> ' "$@" | sed 's/ $//')', or set mise-config to a file elsewhere in the repository."
+    return 1
+  fi
+  tools="$(jq -r --arg dir "$dir/" --arg shared "$shared_config" --argjson own_shared "$own_shared" '
+    .[] | select(if .path == $shared then $own_shared else .path | startswith($dir) end) | .tools[]' <<< "$configs")"
+  MISE_ENABLE_TOOLS="$(mise_tool_list "$@" "$tools")"
+  export MISE_ENABLE_TOOLS
+}
+
+# Print MISE_ENABLE_TOOLS's value for a list of tools: them, and the runtime
+# mise needs to install or run those from a package registry (by their prefix,
+# https://mise.jdx.dev/dev-tools/backends/; azure-cli is short for a pypi:
+# one). Any other that needs a runtime must be pinned with it, in the project's
+# own config. Usage: mise_tool_list "<names, one per line>"...
+mise_tool_list() {
+  printf '%s\n' "$@" | awk '
+    NF { print }
+    /^cargo:/ { print "rust" }
+    /^dotnet:/ { print "dotnet" }
+    /^gem:/ { print "ruby" }
+    /^go:/ { print "go" }
+    /^npm:/ { print "node" }
+    /^(pypi|pipx):/ || $0 == "azure-cli" { print "uv" }' | LC_ALL=C sort -u | paste -sd, -
+}
+
+# Print the folders mise reads for a project without a shared config, one per
+# line, relative to the repository root ("." for the root itself): the
+# project's, then each one above it. Both paths must be physical.
+# Usage: mise_search_folders "<repository root>" "<project folder>"
+mise_search_folders() {
+  local root="$1" dir="$2"
+  if [[ "$dir" != "$root" && "$dir" != "$root"/* ]]; then
+    echo "$dir"
+    return
+  fi
+  while [ "$dir" != "$root" ]; do
+    echo "${dir#"$root"/}"
+    dir="${dir%/*}"
+  done
+  echo "."
+}
+
+# Print the names mise reads a config by in each folder it searches, as globs
+# relative to the folder (https://mise.jdx.dev/configuration.html, "Config
+# file locations"), with .tool-versions, the variants for an environment
+# (mise.ci.toml) and the files that can pick one (.miserc.toml)
+mise_config_names() {
+  local dir
+  printf '%s\n' .tool-versions .miserc{,.local}.toml .config/miserc.toml
+  printf '%s\n' {,.,.config/,.config/mise/}mise{,".*"}.toml
+  for dir in mise .mise .config/mise; do
+    printf '%s\n' "$dir"/config{,".*"}.toml "$dir/conf.d/*.toml"
+  done
+}
+
+# Print the files in the current directory that have one of those names
+mise_config_files() {
+  local name
+  while IFS= read -r name; do
+    compgen -G "$name" || true
+  done < <(mise_config_names)
+}
+
+# Print the entries that make the stale-plan check (apply-preflight.sh) watch
+# what mise's search reads for a project (scope_mise_to_job): in its folder
+# and, unless SHARED_MISE_CONFIG takes their place, each one above it up to
+# the repository root (the current directory), every name a config can have,
+# whether the file exists or not, so one added or deleted since the plan
+# counts. Also the file any of them leads to when it's a symlink. Put them
+# last in the list, as with shared_mise_config_entries.
+# Usage: searched_mise_config_entries "<project folder>"
+searched_mise_config_entries() {
+  local root dir folders folder prefix name file real
+  root="$(pwd -P)"
+  dir="$(cd "$1" 2> /dev/null && pwd -P)" || dir="$root/$(normalize_path "$1")" || return 0
+  [[ "$dir" == "$root" || "$dir" == "$root"/* ]] || return 0
+  folders="$(mise_search_folders "$root" "$dir")"
+  if [ -n "${SHARED_MISE_CONFIG:-}" ]; then
+    folders="${folders%%$'\n'*}" # the first is the project's
+  fi
+  while IFS= read -r folder; do
+    prefix="${folder}/"
+    [ "$folder" != "." ] || prefix=""
+    while IFS= read -r name; do
+      echo "${prefix}${name}"
+    done < <(mise_config_names)
+    while IFS= read -r file; do
+      real="$(realpath "$root/${prefix}${file}" 2> /dev/null)" || continue
+      if [[ "$real" == "$root"/* ]]; then
+        echo "${real#"$root"/}"
+      fi
+    done < <(cd "$root/$folder" 2> /dev/null && mise_config_files)
+  done <<< "$folders" | tr ' \t!#' '????' | LC_ALL=C sort -u
+}
+
 ensure_mise() {
   if ! command_exists mise; then
     log_error "mise is not installed or not on PATH. Run the shared/setup action earlier in the job."
@@ -358,9 +603,14 @@ ensure_mise() {
   fi
 }
 
-# Hint for a tool the module's mise config doesn't pin
+# Hint for a tool the module's mise config (or, after scope_mise_to_job, none
+# of the job's) doesn't pin
 mise_pin_hint() {
   local tool="$1"
+  if [ -n "${JOB_MISE_CONFIGS:-}" ]; then
+    echo "Read: ${JOB_MISE_CONFIGS}. Pin it in one of them, under that name, e.g. 'mise use --path ${SHARED_MISE_CONFIG:-${WORKING_DIR:-.}/mise.toml} ${tool}@<version>'."
+    return
+  fi
   echo "Pin it in ${WORKING_DIR:-this module}'s own mise.toml (e.g. run 'mise use ${tool}@<version>' there). Only the module's config counts: tools pinned in parent directories, like the repository root, aren't used."
 }
 

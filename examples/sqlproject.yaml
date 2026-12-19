@@ -6,7 +6,11 @@
 # Setup:
 # - database/core is the project's folder: core.sqlproj, its objects, and a
 #   mise.toml: 'mise use dotnet@10.0.401 dotnet:microsoft.sqlpackage@170.5.96
-#   yq@4.53.6 azure-cli@2.90.0 uv@0.12.19' in database/core/.
+#   yq@4.53.6 azure-cli@2.90.0 uv@0.12.19' in database/core/. With many
+#   projects, put it in database/mise.toml once instead (needs v0.13.0): the
+#   workflow reads the mise configs above the project too, up to the
+#   repository root. Uncomment the paths below for those you have. See
+#   sqlproject/README.md#sharing-one-mise-config.
 # - database/core/deployments/dev.publish.xml and prod.publish.xml: publish
 #   profiles with the MSBuild namespace on <Project>, a TargetDatabaseName
 #   and a TargetConnectionString with only the server, e.g.
@@ -34,6 +38,8 @@ on:
       - main
     paths:
       - database/core/**
+      # - database/mise.toml
+      # - mise.toml
   workflow_dispatch:
 
 permissions: {}
@@ -48,6 +54,8 @@ jobs:
       pull-requests: write
     with:
       working-directory: database/core
+      # One mise config to read instead of those above the project (v0.13.0)
+      # mise-config: .github/sql-tools.toml
       deployments: deployments/*.publish.xml
       apply-environment: "{deployment}"
       # additive never drops what is not in the project; switch to truth once

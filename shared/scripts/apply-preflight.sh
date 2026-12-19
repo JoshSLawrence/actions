@@ -33,6 +33,15 @@
 #                       "modules/**"; an entry starting with ! excludes what
 #                       it matches, and the last entry that matches a file
 #                       decides, as in on.<event>.paths (required)
+#   SHARED_MISE_CONFIG - the mise config the plan's directory shares with
+#                       others, relative to the repository root (default:
+#                       none). Always watched, whatever PREFLIGHT_PATHS says.
+#   SEARCH_PARENTS    - "true": the plan's tools may come from the mise
+#                       configs above WORKING_DIR, up to the repository root
+#                       (default: false). Those and WORKING_DIR's own are then
+#                       always watched too; with SHARED_MISE_CONFIG, which
+#                       takes the parents' place, only its own.
+#   WORKING_DIR       - the plan's directory (required with SEARCH_PARENTS)
 #   PR_NUMBER, HEAD_SHA - the PR and the head commit that was planned (PR
 #                       runs only)
 #
@@ -50,6 +59,20 @@ require_env GITHUB_REPOSITORY
 require_env TARGET_BRANCH
 require_env TARGET_SHA
 require_env PREFLIGHT_PATHS "Set the preflight-paths input (the reusable workflow defaults it to the working directory)."
+shared_entries="$(shared_mise_config_entries)" || {
+  log_error "$shared_entries"
+  exit 1
+}
+if [ -n "$shared_entries" ]; then
+  # Last, so no ! entry excludes it
+  PREFLIGHT_PATHS+=$'\n'"$shared_entries"
+fi
+
+searched_entries=""
+if is_true "${SEARCH_PARENTS:-}"; then
+  require_env WORKING_DIR "Set it to the directory the plan ran in."
+  searched_entries="$(searched_mise_config_entries "$WORKING_DIR")"
+fi
 
 log_config GITHUB_REPOSITORY PR_NUMBER HEAD_SHA TARGET_BRANCH TARGET_SHA PREFLIGHT_PATHS
 
@@ -86,7 +109,7 @@ while IFS= read -r entry; do
     exit 1
   }
   rules+=("$rule")
-done < <(list_items "$PREFLIGHT_PATHS")
+done < <(list_items "$PREFLIGHT_PATHS"$'\n'"$searched_entries") # last, as above
 
 # Files changed on TARGET_BRANCH since TARGET_SHA, from git. For when the
 # compare API's list is cut off: needs the checkout's origin remote, and no
@@ -110,7 +133,7 @@ git_changed_files() {
   git diff --name-only --no-renames "$TARGET_SHA" "origin/${TARGET_BRANCH}"
 }
 
-log_info "Checking ${PREFLIGHT_PATHS//$'\n'/, } hasn't changed on ${TARGET_BRANCH} since ${TARGET_SHA:0:7}..."
+log_info "Checking ${PREFLIGHT_PATHS//$'\n'/, }${searched_entries:+, and every mise config read for ${WORKING_DIR:-},} hasn't changed on ${TARGET_BRANCH} since ${TARGET_SHA:0:7}..."
 comparison="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${TARGET_SHA}...${TARGET_BRANCH}")"
 status="$(jq -r '.status // "unknown"' <<< "$comparison")"
 ahead_by="$(jq -r '.ahead_by | numbers' <<< "$comparison")"

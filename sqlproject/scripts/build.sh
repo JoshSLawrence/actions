@@ -13,8 +13,11 @@
 # deployed.
 #
 # Environment variables:
-#   WORKING_DIR        - the SQL project's folder, with its own mise.toml
-#                        pinning dotnet (required)
+#   WORKING_DIR        - the SQL project's folder (required). Its mise.toml
+#                        pins dotnet, or one in a folder above it does
+#   SHARED_MISE_CONFIG - a mise config the project shares with others,
+#                        relative to the repository root, read instead of the
+#                        folders above (default: none)
 #   OUTPUT_DIR         - where the dacpac goes (default:
 #                        $RUNNER_TEMP/sqlproject-dacpac)
 #   DEPLOYMENT_SCRIPTS - "changed" (default): compare with SCRIPTS_BASE;
@@ -85,7 +88,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cd_working_dir
+cd_working_dir_for_tools dotnet
 require_mise_tool dotnet
 
 # Build the project in the current directory into a directory, keeping only
@@ -116,6 +119,28 @@ build_here() {
   find "$target_dir" -type f ! -name '*.dacpac' -delete
   find "$target_dir" -mindepth 1 -type d -empty -delete
   echo "${name}.dacpac"
+}
+
+# Succeed only if the base commit pins dotnet in one of its mise configs:
+# otherwise mise would run any dotnet on the runner's PATH
+base_has_dotnet() {
+  if [ -z "$(mise current dotnet 2> /dev/null)" ]; then
+    log_debug "${SCRIPTS_BASE:0:7} doesn't pin dotnet for ${WORKING_DIR}. Read: ${JOB_MISE_CONFIGS}."
+    return 1
+  fi
+}
+
+# Scope mise in the base commit's checkout as in this one, with its configs.
+# If it doesn't have the shared config (the call only just set mise-config),
+# what it would read without one.
+# Usage: scope_mise_to_base
+scope_mise_to_base() {
+  local shared_config
+  shared_config="$(cd "$BASE_TREE" && shared_mise_config_path)" || shared_config=""
+  scope_mise_to_job "$BASE_TREE" "$shared_config" dotnet || {
+    log_debug "${SCRIPTS_BASE:0:7}: ${JOB_MISE_PROBLEM}"
+    return 1
+  }
 }
 
 log_step "Build the project"
@@ -154,7 +179,7 @@ if [ "$has_scripts" = true ]; then
       log_info "Building ${SCRIPTS_BASE:0:7} to compare deployment scripts"
       set +e
       base_name="$(
-        cd "$BASE_TREE/${prefix}" && scope_mise_to_module && build_here "$WORK_DIR/base-out"
+        cd "$BASE_TREE/${prefix}" && scope_mise_to_base && base_has_dotnet && build_here "$WORK_DIR/base-out"
       )"
       base_status=$?
       set -e

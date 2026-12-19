@@ -36,3 +36,9 @@ and the SQL project one is built and planned against a baseline dacpac.
   `tests/sqlproject/make-baseline.sh`), in additive and truth mode.
   `ci/engine.publish.xml` is for the engine test, which publishes it to a
   SQL Server container.
+- [`sqlproject/shared-config`](sqlproject/shared-config/): a project,
+  `Alpha`, deliberately without a `mise.toml`: one call passes the folder's
+  `mise.toml` as `mise-config`, another leaves it to mise's search. It also
+  pins a version of a tool that doesn't exist, which only a job that installs
+  more than it needs would notice. CI plans both offline against `basic`'s
+  baseline.
